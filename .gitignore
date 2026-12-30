@@ -48,3 +48,6 @@ metadata/
 # Server-local archive maintenance tools
 tools/restore_datasets.py
 tools/verify_archive.py
+
+# Local reproduction archives
+reproduction_assets/
