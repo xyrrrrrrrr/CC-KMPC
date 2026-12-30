@@ -1,0 +1,1016 @@
+\documentclass[journal]{IEEEtran}
+% Packages used by the manuscript and supported by IEEEtran.
+\usepackage{amsmath,amssymb,amsfonts,mathtools}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{url}
+\usepackage{algpseudocode}
+\usepackage{algorithm}
+\usepackage{balance}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{multirow}
+\hypersetup{
+    pdfborder={0 0 1},
+    breaklinks=true,
+    pdfusetitle,
+    pdfcreator={},
+    pdfproducer={},
+}
+
+\newtheorem{assumption}{Assumption}
+\newtheorem{remark}{Remark}
+\newtheorem{definition}{Definition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{theorem}{Theorem}
+\newenvironment{proof}{\IEEEproof}{\endIEEEproof}
+
+
+\begin{document}
+
+\title{Probabilistic Representation and Controller Design for Nonlinear Systems}
+
+\author{Anonymous Authors
+}
+
+\maketitle
+
+\begin{abstract}
+Noise-induced lifted variance amplification under deterministic lifting and per-step re-encoding destabilize Koopman-based controllers.
+To address these issues, this paper develops a Jacobian-structured probabilistic framework for Koopman-based control of nonlinear systems under process noise.
+We first characterize noise-induced fluctuations in the lifted space through the conditional mean and conditional covariance of the lifted transition. 
+Building on this formulation, we develop two Koopman-based conditional mean predictors and a covariance head, with decoupled two-stage optimization procedure.
+By exploiting the analytical encoder Jacobian via a unit-triangular tangent-plane transformation, the proposed block covariance head eliminates $O(h^3)$ matrix inversion during likelihood optimization, captures leading-order lifted dispersion, and exposes the physical noise block for retraining-free online out-of-distribution (OOD) variance adaptation. 
+Reusing the same Jacobian, we project the local lifted dynamics onto the physical state manifold to construct a low-dimensional discrete algebraic Riccati equation (DARE) terminal weight that prevents off-manifold re-encoding instability. 
+Pairing this terminal weight with feedback-stabilized short-horizon covariance propagation, we synthesize a condensed, soft-constrained convex quadratic program for chance-constrained Koopman model predictive control. 
+Theoretically, we establish local re-encoded stabilization, strict recursive feasibility, conditional mean-square ultimate boundedness (MSUB) over compact domains, and local unconditional positive invariance and MSUB near stabilized equilibria. 
+Simulations validate the framework's safety-tracking balance, real-time efficiency, and retraining-free OOD safety recovery.
+\end{abstract}
+
+
+\begin{IEEEkeywords}
+Nonlinear systems, Koopman operator, data-driven control, robust control, deep learning.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Real-time control of nonlinear systems is increasingly important as modern engineering systems grow in complexity and operating regimes \cite{zhao2025applications}. Reliable control depends on accurately capturing nonlinear dynamics, which remains challenging in practice \cite{schwenzer2021review}. Beyond physics-based modeling and direct nonlinear identification, Koopman operator theory offers a distinct alternative by lifting state dynamics into an observable space where evolution is linear, though generally infinite-dimensional \cite{brunton2022modern}. While finite-dimensional approximations of Koopman operators enable the use of established linear and model predictive control techniques \cite{bemporad2002explicit,camacho2007constrained}, their accuracy and closed-loop performance are fundamentally limited by finite-dimensional truncation and model mismatch.
+
+Advances in machine learning and trajectory data collection have made data-driven learning of lifting functions and Koopman operators increasingly effective \cite{11353937}. Early data-driven approaches such as Extended Dynamic Mode Decomposition (EDMD) rely on hand-crafted observables \cite{williams2015data,korda2018linear}, whereas recent works leverage deep neural networks \cite{lusch2018deep,shi2022deep}, recurrent architectures \cite{han2023robust}, variational autoencoders \cite{naiman2023generative}, and transformers \cite{selim2026metakoopman}. Concurrently, Koopman-based controllers have progressed across data-driven synthesis \cite{arbabi2018data,el2026real}, robotic and engineering applications \cite{rahmani2024enhanced,khodaverdian2026koopman,hanciouglu2026koopman,zhao2026online}, and robust or safety-constrained control with stability guarantees \cite{strasser2024koopman,strasser2026safedmd}.
+
+In practical physical systems, however, process noise enters nonlinear state transitions and is distorted through the lifting map, creating a fundamental tension between representation expressiveness and closed-loop safety. As analyzed in Appendix~\ref{app:noise_amp}, deterministic point-estimate lifting under even zero-mean process noise induces state-dependent lifted variance amplification that worsens with the lifting dimension $h$—undermining the very premise of higher-dimensional Koopman approximations. Moreover, in receding-horizon control where physical measurements are re-encoded onto the lifting manifold at every step, standard full-dimensional lifted terminal weights can excite unmodeled off-manifold modes and destabilize the closed loop. Existing remedies fail to resolve these coupled issues: disturbance observers such as ESOs reject lumped perturbations only instantaneously at the physical state or input level, leaving multi-step planners overconfident near safety boundaries \cite{chen2024incorporating,lyu2025koopman}; robust identification and tube-based schemes rely on conservative static margins that degrade nominal tracking accuracy even away from active constraints \cite{han2023robust,zhang2022robust}; and post-identification residual compensation treats discrepancies as deterministic offsets without quantifying structured lifted covariances, preventing directional safety-margin calibration or retraining-free adaptation when noise levels shift \cite{eyubouglu2024data,esfahani2024performance,10634980,singh2025adaptive}. Meanwhile, probabilistic Koopman models target open-loop forecasting \cite{naiman2023generative,mallen2024deep,wu2025k2vae}, often conflating static latent variational regularization with physical process noise—which degrades multi-step dynamical invariance—and lacking a tractable, control-affine moment structure for fast constrained synthesis. Bridging this gap requires a control-oriented probabilistic representation that decouples lifted mean evolution from Jacobian-structured covariance propagation, pairs it with manifold-consistent terminal stabilization, and converts multi-step lifted dispersion into millisecond-level chance-constrained control with formal feasibility and stochastic stability guarantees.
+
+The key idea of this paper is to use the analytical Jacobian of a smooth, deterministic lifting encoder as a unified geometric backbone linking probabilistic representation and constrained control. Specifically, we separate regularized conditional-mean identification from Jacobian-coupled covariance calibration in two decoupled stages, reuse the same encoder Jacobian to project terminal value stabilization onto the physical manifold, and feed the calibrated short-horizon covariances into a real-time chance-constrained Koopman MPC. The main contributions of this paper are:
+\begin{enumerate}
+  \item (\textit{Jacobian-Structured Two-Stage Probabilistic Koopman Representation}) To quantify lifted noise propagation without sacrificing multi-step dynamical accuracy, we decouple conditional-mean learning via a smooth operator-regularized encoder (supporting unified bilinear and control-lifted input-affine dynamics) from conditional-covariance calibration under frozen Stage~I parameters. Exploiting the analytical encoder Jacobian via a unit-triangular tangent-plane transformation, the proposed block covariance head eliminates $O(h^3)$ lifted matrix inversion during likelihood training, substantially reduces parameter count relative to black-box covariance heads, and exposes the physical noise block for retraining-free out-of-distribution (OOD) variance adaptation.
+  \item (\textit{Manifold-Consistent Terminal Stabilization for Re-Encoded Control}) We identify and diagnose a critical closed-loop instability mechanism in receding-horizon Koopman control: full-dimensional lifted discrete algebraic Riccati equation (DARE) terminal weights can become ill-conditioned by off-manifold modes and destabilize the plant under per-step physical re-encoding. By projecting the local lifted dynamics onto the physical state manifold using the same analytical encoder Jacobian, we construct a low-dimensional physical DARE terminal weight embedded into the lifted space that guarantees local closed-loop stability while enabling accurate short-horizon control within the representation's calibrated fidelity window.
+  \item (\textit{Millisecond-Level Chance-Constrained Manifold Koopman MPC}) Pairing the calibrated short-horizon moment propagation with the manifold-projected terminal cost, we formulate a condensed, soft-constrained convex quadratic program (QP) that incorporates directional covariance-based chance-constraint tightening under actuator box limits. We establish strict recursive feasibility, conditional mean-square ultimate boundedness (MSUB) over compact operating domains, and local unconditional positive invariance and MSUB near stabilized equilibria. Extensive validation across a nonlinear Duffing oscillator, an unstable inverted pendulum, and a 7-DoF Franka Panda manipulator confirms sub-2\,ms single-thread execution, sharp reductions in boundary violations relative to deterministic MPC and one-step safety filters with negligible interior tracking degradation, and effective retraining-free OOD safety recovery via physical-block variance shifting.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Sec.~\ref{sec:prelim} presents preliminaries and problem formulation. Sec.~\ref{sec:prob_rep} develops the probabilistic representation formulation, the implementation architecture, and the two-stage optimization algorithm. Sec.~\ref{sec:ctrl} designs the uncertainty-aware controller and establishes closed-loop mean-square ultimate boundedness. Sec.~\ref{sec:sim} presents simulation results and relevant analysis. Ultimately, Sec.~\ref{sec:conc} concludes the paper.
+
+\emph{Notations:} Let $\mathbb{R}^n$ denote the $n$-dimensional Euclidean space, $\mathbb{N}$ the set of non-negative integers, and $C^p(\mathbb{X}, \mathbb{Y})$ the space of $p$-times continuously differentiable functions from $\mathbb{X}$ to $\mathbb{Y}$ (with $C^\infty$ denoting smooth functions). For a set $\mathbb{S}$, $\operatorname{int}(\mathbb{S})$ denotes its interior, and $\Pi_{\mathbb{S}}(\cdot)$ denotes Euclidean projection onto $\mathbb{S}$. $\mathbb{X}$ and $\mathbb{U}$ denote the state and control input domains, $\mathcal{D}$ denotes the transition dataset, $\mathcal{K}^{u_k}$ denotes the Koopman operator under $u_k$, and $\mathcal{X}_{\mathrm{ms}}$ denotes the mean-square ultimately bounded domain. $\mathbb{P}(\cdot)$, $\mathbb{E}[\cdot]$, $\operatorname{Var}(\cdot)$, and $\operatorname{Cov}(\cdot)$ denote probability, expectation, variance, and covariance, respectively. For matrices and vectors, $\nabla$ and $\nabla^2$ denote the gradient and Hessian operators, $\operatorname{diag}(\cdot)$ and $\operatorname{blkdiag}(\cdot)$ form diagonal and block-diagonal matrices, $\operatorname{Tr}(\cdot)$, $\det(\cdot)$, $\operatorname{im}(\cdot)$, and $\rho(\cdot)$ denote trace, determinant, image (range), and spectral radius, while $\lambda_{\min}(\cdot)$ and $\lambda_{\max}(\cdot)$ denote the minimum and maximum eigenvalues. Norms $\|\cdot\|_2$, $\|\cdot\|_\infty$, and $\|\cdot\|_F$ denote the Euclidean, infinity, and Frobenius norms, and $\|x\|_Q \triangleq \sqrt{x^\top Q x}$ denotes the $Q$-weighted norm for $Q \succeq 0$. Loewner semi-definite orderings are denoted by $\preceq$ and $\succeq$ (and $\succ$ for positive definiteness). Finally, $0_n$, $0_{n\times m}$, $I_n$, and $\mathbf{1}_n$ denote the zero vector, zero matrix, identity matrix, and all-ones vector, while $\otimes$, $\odot$, and $\oslash$ denote the Kronecker product, Hadamard product, and element-wise division, respectively.
+
+
+\section{Preliminaries and Problem Formulation}
+\label{sec:prelim}
+
+\subsection{Koopman Operator for Controlled Systems}
+
+Consider the discrete-time controlled affine system
+\begin{equation}\label{eq:sys_det}
+x_{k+1}=F(x_k)+G(x_k)u_k,    
+\end{equation}
+where \(x_k\in\mathbb{X}\subset\mathbb{R}^n\) is the system state and \(u_k\in\mathbb{U}\subset\mathbb{R}^m\) is the control input. We assume that \(F\in C^2(\mathbb{X}, \mathbb{X})\), \(G\in C^2(\mathbb{X}, \mathbb{R}^{n \times m})\) and \(F(0_n) = 0_n\) \cite{korda2018linear,lusch2018deep}. Given a scalar observable \(\varphi:\mathbb{R}^n \to \mathbb{R}\), the Koopman operator acts linearly on the lifting space by
+\[
+  \mathcal{K}^{u_k} \varphi(x_k)=\varphi(x_{k+1}),
+\]
+where \(\mathcal{K}^{u_k}\) denotes the Koopman operator, which maps the lifting function according to the state transition under \(u_k\).
+
+
+\subsection{System Model and State Transition Dataset}
+Consider controlled systems with process noise, i.e.,
+\begin{equation}
+  x_{k+1}=F(x_k)+ G(x_k)u_k+v_k,
+ \label{eq:sys_noisy}
+\end{equation}
+which extends \eqref{eq:sys_det}, where $v_k \in \mathbb{R}^n$ is a zero-mean, symmetric, independent and identically distributed (i.i.d.) process-noise vector with covariance matrix $\Sigma_v \in \mathbb{R}^{n \times n}$. Let $\mathcal{F}_k \triangleq \sigma(x_0, \dots, x_k)$ denote the natural filtration generated by the state history up to time $k$.
+Without loss of generality, we impose the following assumptions.
+\begin{assumption}[Compactness \cite{strasser2024koopman}]
+     The state region \(\mathbb{X}\) and control input region \(\mathbb{U}\) are both compact and convex.\label{assump:compact}
+\end{assumption}
+\begin{assumption}[Bounded Noise]
+     The process noise \(v_k\) is bounded with \(\|v_k\|_2 \le \bar{v}\). Consequently, \(v_k\) has bounded second and fourth moments, with \(\mathbb{E}[\|v_k\|_2^2] = \operatorname{Tr}(\Sigma_v) \le c_0^2\) for some \(c_0 > 0\) and \(\mathbb{E}[\|v_k\|_2^4] < \infty\) for all \(k \in \mathbb{N}\).\label{assump:noise}
+\end{assumption}
+
+To identify the Koopman model from data, we collect a state transition dataset consisting of \(N_{\mathrm{traj}}\) noisy trajectories of length \(T\) under exploratory inputs \(u_k^{(j)} \in \mathbb{U}\):
+\[
+\mathcal{D} = \left\{ \left(x_k^{(j)},\, u_k^{(j)},\, x_{k+1}^{(j)}\right) \right\}_{ k \in \{0,\dots,T-1\}}^{j \in \{1,\dots,N_{\mathrm{traj}}\}},
+\]
+where each transition is generated by \eqref{eq:sys_noisy}.
+
+
+\subsection{Problem Formulation}
+
+Let \(e_k \triangleq x_k - x_k^{\mathrm{ref}}\) denote the tracking error relative to a bounded desired state trajectory \(\{x_k^{\mathrm{ref}}\}\). For subsequent stability analysis, we define the mean-square ultimately bounded (MSUB) domain \cite{khalil2002nonlinear} by
+\[
+\begin{aligned}
+\mathcal{X}_{\mathrm{ms}} \triangleq \Big\{ x_0 \in \mathbb{X} \;\Big|\; \mathbb{E}\!\left[\|e_k\|_2^2\right] \le \alpha \beta^k \mathbb{E}\!\left[\|e_0\|_2^2\right] + c, ~ \forall k \in \mathbb{N} \Big\}, 
+\end{aligned}
+\]
+where \(\alpha, c > 0,\; \beta \in (0,1)\).
+
+Note that our objective is to construct a data-driven Koopman controller for nonlinear systems that explicitly accounts for process-noise propagation to balance tracking accuracy and probabilistic safety. Suppose the physical safety requirements are specified by a polytopic safe set, which is given by 
+\begin{equation}\label{eq:safe_set}
+\mathbb{X}_{\mathrm{safe}} \triangleq \{x \in \mathbb{R}^n \mid \Gamma_x x \le \gamma_x\} \subset \mathbb{X},
+\end{equation}
+where \(\Gamma_x = [\Gamma_{x,1}, \dots, \Gamma_{x,n_c}]^\top \in \mathbb{R}^{n_c \times n}\) and \(\gamma_x = [\gamma_{x,1}, \dots, \gamma_{x,n_c}]^\top \in \mathbb{R}^{n_c}\). Over a finite predictive horizon \(H\), the stochastic optimal control problem at time \(k\) is formulated as the following form.
+\begin{equation}
+\begin{aligned}
+\min_{\{u_{i \mid k}\}_{i=0}^{H-1}} \;& \mathbb{E}\!\left[\sum_{i=0}^{H-1}\left(x_{i \mid k}-x_{k+i}^{\mathrm{ref}}\right)^\top Q\left(x_{i \mid k}-x_{k+i}^{\mathrm{ref}}\right)+u_{i \mid k}^\top R u_{i \mid k} \right. \\
+&\quad \left. + \left(x_{H \mid k}-x_{k+H}^{\mathrm{ref}}\right)^\top P_f \left(x_{H \mid k}-x_{k+H}^{\mathrm{ref}}\right)\right] \\
+\text{s.t. } \;& x_{i+1 \mid k} = F(x_{i \mid k}) + G(x_{i \mid k})u_{i \mid k} + v_{i \mid k},\\
+& x_{0 \mid k} = x_k,\quad u_{i \mid k} \in \mathbb{U},\\
+& \mathbb{P}\!\left(\Gamma_{x,\ell}^\top x_{i \mid k} \le \gamma_{x,\ell}\right) \ge 1 - \epsilon_\ell, \quad \ell = 1,\dots,n_c,
+\end{aligned}
+\label{eq:socp}
+\end{equation}
+where $Q \succeq 0$, $P_f \succeq 0$, and $R \succ 0$ are the stage, terminal, and input cost matrices, $\epsilon_\ell \in (0, 0.5)$ is the prescribed single-sided violation risk level for the $\ell$-th safety boundary, and $x_{i \mid k}, u_{i \mid k}, v_{i \mid k}$ denote the predicted state, control input, and process noise at step $i$ initialized from $x_k$. Since \(F(\cdot)\) and \(G(\cdot)\) are unknown and noise-induced state uncertainty propagates nonlinearly across the horizon, solving \eqref{eq:socp} directly is intractable. In what follows, we investigate to transform the optimal control problem into a solvable form.
+ 
+\section{Probabilistic Representation}\label{sec:prob_rep}
+
+This section explicitly models process-noise propagation through the lifting function, providing the foundation for subsequent manifold-consistent terminal stabilization and chance-constrained control.
+
+\subsection{Formulation}
+
+\subsubsection{Probabilistic Representation}
+Given a state $x_k \in \mathbb{X} \subset \mathbb{R}^n$ and a control input $u_k \in \mathbb{U} \subset \mathbb{R}^m$, we define the state-inclusive deterministic lifting mapping by
+\begin{equation}\label{eq:lift_map}
+  \Phi(x_k) = \begin{bmatrix} x_k \\ \phi(x_k) \end{bmatrix} \in \mathbb{R}^{h}, ~
+  \phi(x_k) = \left[ \phi_1(x_k),\, \dots,\, \phi_{h-n}(x_k) \right]^\top,
+\end{equation}
+where each learned observable $\phi_j : \mathbb{R}^n \to \mathbb{R}$ ($j \in \{1,\dots,h-n\}$) is smooth with a uniformly bounded gradient on $\mathbb{X}$, i.e.,
+\[
+  \phi_j \in C^3(\mathbb{R}^n, \mathbb{R}), \quad \|\nabla \phi_j(x)\|_2 \le L_{\phi}, \quad \forall x \in \mathbb{X}.
+\]
+Let $J_\phi(x_k) \triangleq \frac{\partial \phi}{\partial x}(x_k) \in \mathbb{R}^{(h-n) \times n}$ denote the analytical Jacobian of the learned observables with respect to the state, and let $J_\Phi(x_k) \triangleq \frac{\partial \Phi}{\partial x}(x_k) = [I_n^\top,\, J_\phi(x_k)^\top]^\top \in \mathbb{R}^{h \times n}$ denote the full lifting Jacobian.
+
+Under the stochastic dynamics in \eqref{eq:sys_noisy}, $x_{k+1}$ is governed by a conditional distribution that induces state- and input-dependent fluctuations in the lifted space through $\Phi(\cdot)$. We characterize this one-step lifted transition by its conditional mean and conditional covariance, which are given by
+\begin{align}
+  \mu_{\Phi}(x_k, u_k) &\triangleq \mathbb{E}\!\left[\Phi(x_{k+1}) \,\middle|\, x_k, u_k\right], \label{eq:cond_mean} \\
+  \Sigma_{\Phi}(x_k, u_k) &\triangleq \operatorname{Cov}\!\left(\Phi(x_{k+1}) \,\middle|\, x_k, u_k\right) \nonumber \\
+  &= \mathbb{E}\!\left[\tilde{\Phi}_{k+1 \mid k}\,\tilde{\Phi}_{k+1 \mid k}^\top \;\middle|\; x_k, u_k\right], \label{eq:cond_cov}
+\end{align}
+where $\tilde{\Phi}_{k+1 \mid k} \triangleq \Phi(x_{k+1}) - \mu_{\Phi}(x_k, u_k)$ denotes the centered lifted innovation around the conditional mean. Accordingly, $\mu_{\Phi}(x_k, u_k)$ represents the predictable conditional evolution, whereas $\Sigma_{\Phi}(x_k, u_k)$ quantifies the stochastic dispersion induced by process noise through $\Phi(\cdot)$.
+
+Given $(x_k, u_k) \in \mathbb{X} \times \mathbb{U}$, the Koopman operator $\mathcal{K}^{u_k}$ acting component-wise on $\Phi(\cdot)$ governs the conditional mean of the lifted state transition, which is described by
+\begin{equation}\label{eq:koopman_cond_mean}
+  (\mathcal{K}^{u_k} \Phi)(x_k) = \mathbb{E}_{v_k}\!\left[\Phi\!\left(F(x_k) + G(x_k)u_k + v_k\right)\,\middle|\, x_k, u_k\right],
+\end{equation}
+where $\mathbb{E}_{v_k}[\cdot]$ denotes conditional expectation with respect to \(v_k\), abbreviated to $\mathbb{E}[\cdot]$ hereafter. Thus $(\mathcal{K}^{u_k}\Phi)(x_k) = \mu_{\Phi}(x_k, u_k)$ characterizes the predictable one-step lifted evolution, while $\Sigma_{\Phi}(x_k, u_k)$ captures the noise-induced dispersion.
+
+\subsubsection{Approximation Target}
+
+In the concerned scenario, exact finite-dimensional Koopman invariance and exact input-affinity of $\mathcal{K}^{u_k}$ generally do not hold. Applying $\Phi$ to \eqref{eq:sys_noisy} introduces finite-dimensional truncation errors, higher-order input couplings, and noise-induced curvature shifts (See Appendix~\ref{app:noise_amp}). Rather than imposing an exact closed noisy operator assumption, we approximate $\mu_{\Phi}(x_k, u_k)$ with a tractable Koopman-based surrogate $\mathcal{M}_{\theta}(\Phi(x_k), u_k)$ and retain the approximation mismatch explicitly, i.e.,
+\begin{equation}\label{eq:mean_surrogate}
+  \mu_{\Phi}(x_k, u_k) = \mathcal{M}_{\theta}\!\left(\Phi(x_k),\, u_k\right) + d_k,
+\end{equation}
+where $d_k \in \mathbb{R}^h$ collects all deterministic discrepancies. 
+
+Combining \eqref{eq:cond_mean}, \eqref{eq:cond_cov}, and \eqref{eq:mean_surrogate} yields the exact one-step lifted transition decomposition
+\begin{equation}\label{eq:lifted_decomp}
+  \Phi(x_{k+1}) = \mathcal{M}_{\theta}\!\left(\Phi(x_k),\, u_k\right) + d_k + \tilde{w}_k,
+\end{equation}
+where $\tilde{w}_k \triangleq \tilde{\Phi}_{k+1 \mid k}$ is the zero-mean stochastic lifted innovation with conditional covariance $\Sigma_{\Phi}(x_k, u_k)$.
+
+\subsubsection{Well-Posedness of Lifted Moments and Control Interface}
+Under Assumptions~\ref{assump:compact} and~\ref{assump:noise} together with $F, G \in C^2$, every one-step physical transition $x_{k+1} = F(x_k) + G(x_k)u_k + v_k$ starting from $(x_k, u_k) \in \mathbb{X} \times \mathbb{U}$ remains almost surely within a compact set, which is given by $$\mathbb{X}_{\bar{v}} \triangleq \{x + v : x \in \mathbb{X},\, \|v\|_2 \le \bar{v}\}.$$ 
+
+Since $\Phi \in C^3$, $\Phi(x_{k+1})$ is uniformly bounded on $\mathbb{X} \times \mathbb{U}$, ensuring that $\mu_{\Phi}(x_k, u_k)$ in \eqref{eq:cond_mean} and $\Sigma_{\Phi}(x_k, u_k)$ in \eqref{eq:cond_cov} are finite and well-defined everywhere on $\mathbb{X} \times \mathbb{U}$.
+
+For downstream control synthesis, the formulation of probabilistic representation separates three interconnected interfaces: (i) the predicted conditional mean governs nominal lifted trajectory evolution, (ii) the propagated conditional covariance quantifies multi-step lifted dispersion for chance-constrained safety tightening and (iii) the analytical Jacobian $J_\phi(\cdot)$ links both covariance factorization in Stage~II and manifold-consistent terminal stabilization in Sec.~\ref{sec:ctrl}.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\linewidth]{fig/fig1_architecture_v2_larger_text.pdf}
+    \caption{Architecture of the Jacobian-structured two-stage probabilistic Koopman representation, illustrating decoupled Stage~I mean learning, Stage~II unit-triangular covariance calibration with optional online OOD physical-block shifting, and the three interfaces exported to downstream control.}
+    \label{fig:arch}
+\end{figure*}
+
+\subsection{Architecture}
+
+To realize the preceding formulation, we design a unified implementation architecture that decouples smooth deterministic lifting and conditional mean prediction from Jacobian-structured conditional covariance calibration. See Fig.~\ref{fig:arch} for the overview of the implementation architecture.
+
+\subsubsection{Smooth Deterministic Lifting and Jacobian-Structured Covariance Modules}
+
+\paragraph{Smooth Deterministic Lifting}
+Given a state $x_k \in \mathbb{X} \subset \mathbb{R}^n$, a smooth deterministic encoder $\operatorname{enc}_{\psi}$ parameterized by $\psi$ (implemented with smooth $C^\infty$ activations) maps $x_k$ directly to the learned observable coordinates, which is given by
+\begin{equation}
+  \phi_k = \operatorname{enc}_{\psi}(x_k) \in \mathbb{R}^{h-n},
+  \label{eq:encoder}
+\end{equation}
+which parameterizes $\phi(x_k)$ in \eqref{eq:lift_map} and admits an exact analytical Jacobian, i.e.,
+$$J_{\phi}(x_k) = \frac{\partial \operatorname{enc}_{\psi}}{\partial x}(x_k) \in \mathbb{R}^{(h-n)\times n}.$$
+
+Concatenating the state with the learned coordinates yields the lifted state vector, i.e.,
+\begin{equation}
+  z_k \triangleq \begin{bmatrix} x_k \\ \phi_k \end{bmatrix} \in \mathbb{R}^{h}.
+  \label{eq:lifted_state}
+\end{equation}
+
+\paragraph{Jacobian-Structured Covariance Modules}
+
+Let 
+$$\hat{\mu}_{k+1} = [(\hat{\mu}_{k+1}^{x})^\top,\, (\hat{\mu}_{k+1}^{\phi})^\top]^\top = \mathcal{M}_{\theta}(z_k, u_k)$$ denote the one-step conditional mean prediction. By \eqref{eq:lifted_decomp}, the one-step lifted prediction residual,
+$$r_{k+1} \triangleq z_{k+1} - \hat{\mu}_{k+1} = [r_{x,k+1}^\top,\, r_{\phi,k+1}^\top]^\top,$$ satisfies $r_{k+1} = d_k + \tilde{w}_k$, with $d_k = [d_{x,k}^\top,\, d_{\phi,k}^\top]^\top$. Its conditional second moment (predictive dispersion) therefore decomposes exactly as
+\begin{equation}
+  \bar{\Sigma}_{r}(x_k, u_k) \triangleq \mathbb{E}\!\left[r_{k+1} r_{k+1}^\top \,\middle|\, x_k, u_k\right] = \Sigma_{\Phi}(x_k, u_k) + d_k d_k^\top.
+  \label{eq:pred_second_moment}
+\end{equation}
+
+Inspired by the tangent-plane analysis in Appendix~\ref{app:noise_amp}, we separate first-order tangent-plane propagation from off-manifold dispersion by defining the decorrelated residual, i.e.,
+\begin{equation}
+  \eta_{\phi,k+1} \triangleq r_{\phi,k+1} - J_{\phi,k}\,r_{x,k+1}, \quad J_{\phi,k} \triangleq J_{\phi}(\hat{\mu}_{k+1}^{x}),
+  \label{eq:decorr_res}
+\end{equation}
+which yields the exact unit-triangular coordinate transformation described by
+\begin{equation}
+  r_{k+1} = L_k \begin{bmatrix} r_{x,k+1} \\ \eta_{\phi,k+1} \end{bmatrix}, \quad
+  L_k \triangleq \begin{bmatrix} I_n & 0_{n \times (h-n)} \\ J_{\phi,k} & I_{h-n} \end{bmatrix}.
+  \label{eq:unit_tri}
+\end{equation}
+
+Writing $x_{k+1}^{\mathrm{d}} \triangleq F(x_k) + G(x_k)u_k = \hat{\mu}_{k+1}^x + d_{x,k}$ and combining \eqref{eq:app_tangent_cov} with local Lipschitz continuity of $J_\phi$ on $\mathbb{X}_{\bar{v}}$, the cross second moment after subtracting $J_{\phi,k} r_{x,k+1}$ satisfies
+\[
+  \mathbb{E}\!\left[r_{x,k+1}\eta_{\phi,k+1}^\top \,\middle|\, x_k, u_k\right] = O\!\left(\sigma_v^4 + \|d_{x,k}\|_2\sigma_v^2 + \|d_k\|_2^2\right),
+\]
+which collapses to $O(\sigma_v^4)$ if Stage~I achieves small conditional-mean mismatch $d_k$. 
+Neglecting this higher-order cross second moment, the covariance head $\mathcal{V}_{\omega}(z_k, u_k)$ parameterizes an approximation of $\bar{\Sigma}_{r}(x_k, u_k)$ in Jacobian-coupled block form, which is described by
+\begin{equation}
+  \begin{aligned}
+    \widehat{\Sigma}_{\omega,k} &= L_k \operatorname{blkdiag}\!\left(\Sigma_{x,\omega,k},\, D_{\phi,\omega,k}\right) L_k^\top \\
+    &= \begin{bmatrix}
+      \Sigma_{x,\omega,k} & \Sigma_{x,\omega,k} J_{\phi,k}^\top \\
+      J_{\phi,k} \Sigma_{x,\omega,k} & J_{\phi,k} \Sigma_{x,\omega,k} J_{\phi,k}^\top + D_{\phi,\omega,k}
+    \end{bmatrix},
+  \end{aligned}
+  \label{eq:cov_head}
+\end{equation}
+where the parameterization, denoted as \texttt{JacBlock-Diag}, uses the following positive diagonal blocks
+\begin{equation}
+  \begin{aligned}
+    \Sigma_{x,\omega,k} &= \operatorname{diag}\!\big(\operatorname{softplus}(a_{x,\omega,k}) + \underline{\sigma}_x^2\big) \in \mathbb{R}^{n \times n}, \\
+    D_{\phi,\omega,k} &= \operatorname{diag}\!\big(\operatorname{softplus}(a_{\phi,\omega,k}) + \underline{\sigma}_\phi^2\big) \in \mathbb{R}^{(h-n) \times (h-n)},
+  \end{aligned}
+  \label{eq:cov_diag}
+\end{equation}
+with $(a_{x,\omega,k}, a_{\phi,\omega,k}) = \operatorname{MLP}_{\omega}(z_k, u_k)$ and $\underline{\sigma}_x^2, \underline{\sigma}_\phi^2 > 0$. 
+Notably, since $L_k$ is unit lower triangular ($\det L_k \equiv 1$), $\widehat{\Sigma}_{\omega,k}$ is guaranteed to be strictly positive definite while embedding the dominant geometric correlation without extra parameters. 
+
+When strong cross-axis coupled heteroscedastic physical disturbances are presented, the physical block naturally generalizes to a low-rank-plus-diagonal form (\texttt{JacBlock-LRD}), which is described by
+$$\Sigma_{x,\omega,k} = U_{x,\omega,k} U_{x,\omega,k}^\top + \operatorname{diag}\!\big(\operatorname{softplus}(a_{x,\omega,k}) + \underline{\sigma}_x^2\big),$$
+where $U_{x,\omega,k} \in \mathbb{R}^{n \times q_x}$ ($1 \le q_x < n$) is an additional low-rank factor matrix predicted by $\operatorname{MLP}_{\omega}(z_k, u_k)$ to capture off-diagonal correlations across physical coordinates. Because this extension acts strictly within the $n$-dimensional physical block, it preserves the same unit-triangular lifted coupling $L_k$ and analytical invertibility.
+
+\paragraph{Retraining-Free OOD Variance Adaptation}
+An important consequence of exposing $\Sigma_{x,\omega,k}$ explicitly in \eqref{eq:cov_head} is leading-order analytical adaptation to out-of-distribution (OOD) physical noise shifts. Specifically, if the physical process-noise covariance increases at deployment from $\Sigma_v^{\mathrm{train}}$ to $\Sigma_v^{\mathrm{test}} = \Sigma_v^{\mathrm{train}} + \Delta\Sigma_v$ ($\Delta\Sigma_v \succeq 0$), updating $\Sigma_{x,\omega,k} \leftarrow \Sigma_{x,\omega,k} + \Delta\Sigma_v$ automatically propagates the dominant $O(\|\Delta\Sigma_v\|_2)$ tangent-plane variance shift into the cross-covariance and lifted blocks via $L_k$:
+\begin{equation}
+  \widehat{\Sigma}_{\omega,k}^{\mathrm{shift}} = \widehat{\Sigma}_{\omega,k} + \begin{bmatrix}
+    \Delta\Sigma_v & \Delta\Sigma_v J_{\phi,k}^\top \\
+    J_{\phi,k}\Delta\Sigma_v & J_{\phi,k}\Delta\Sigma_v J_{\phi,k}^\top
+  \end{bmatrix},
+  \label{eq:ood_shift}
+\end{equation}
+recalibrating the full $h$-dimensional predictive dispersion without retraining any network parameters. In Section~\ref{subsec:ctrl_mpc}, we pair \eqref{eq:ood_shift} with a causal estimator of $\Delta\Sigma_v$ driven by one-step physical prediction residuals to enable online OOD adaptation.
+
+\subsubsection{Conditional Mean Predictors and Horizon Propagation}
+
+To instantiate the Koopman-based surrogate $\mathcal{M}_{\theta}$ in \eqref{eq:mean_surrogate}, we formulate two bias-free predictor variants, which share the same encoder $\operatorname{enc}_{\psi}$ and covariance head $\mathcal{V}_{\omega}$.
+
+\paragraph{Bilinear Predictor}
+For systems where Kronecker state-input products remain compact, the bilinear predictor $\mathcal{M}_{\theta}^{\mathrm{bi}}(z_k, u_k)$ employs bias-free linear operators parameterized by $\theta = \{A, B_0, \widetilde{B}\}$, which is given by
+\begin{equation}
+  \hat{\mu}_{k+1} = \mathcal{M}_{\theta}^{\mathrm{bi}}(z_k, u_k) \triangleq A z_k + B_0 u_k + \widetilde{B}\left(u_k \otimes z_k\right),
+  \label{eq:pred_bilinear}
+\end{equation}
+where $A \in \mathbb{R}^{h \times h}$ governs the autonomous lifted evolution, $B_0 \in \mathbb{R}^{h \times m}$ collects the state-independent control couplings, and $\widetilde{B} = [\widehat{B}_1,\, \dots,\, \widehat{B}_m] \in \mathbb{R}^{h \times mh}$ with $\widehat{B}_i \in \mathbb{R}^{h \times h}$ captures state-dependent control variations.
+
+\paragraph{Control-Lifted Predictor}
+To eliminate the $O(mh)$ operator parameter growth of Kronecker products in higher-dimensional systems and keep the lifted input matrix state-independent, we design the control-lifted predictor.
+First, a control-gating network parameterized by $\theta_{\mathrm{u}}$ computes a bounded state-dependent feature vector by
+\begin{equation}
+  g_u(x_k) = \underline{g}_u + \left(\overline{g}_u - \underline{g}_u\right) \odot \sigma_{\mathrm{sig}}\!\left(\operatorname{MLP}_{\mathrm{u}}(x_k)\right),
+  \label{eq:ctrl_gate}
+\end{equation}
+where $\sigma_{\mathrm{sig}}(\cdot)$ denotes the element-wise sigmoid function, $\odot$ denotes the Hadamard product, and $\underline{g}_u, \overline{g}_u \in \mathbb{R}^m$ specify strictly positive element-wise lower and upper bounds.
+
+Forming the lifted control input $u_k^{\Phi} \triangleq u_k \odot g_u(x_k)$, the control-lifted predictor $\mathcal{M}_{\theta}^{\mathrm{lift}}(z_k, u_k)$ is parameterized by $\theta = \{A, B, \theta_{\mathrm{u}}\}$ with bias-free linear matrices $A \in \mathbb{R}^{h \times h}$ and $B \in \mathbb{R}^{h \times m}$, which is described by
+\begin{equation}
+  \hat{\mu}_{k+1} = \mathcal{M}_{\theta}^{\mathrm{lift}}(z_k, u_k) \triangleq A z_k + B u_k^{\Phi}.
+  \label{eq:pred_lifted}
+\end{equation}
+Structurally, \eqref{eq:pred_lifted} trades state-dependent input-subspace rotation (retained by \eqref{eq:pred_bilinear}) for state-dependent column scaling of a constant matrix $B$, eliminating $O(mh)$ parameter growth while enabling offline condensed QP precomputation.
+
+\paragraph{Moment Propagation and Controller Interface}
+At runtime, given a measured state $x_k \in \mathbb{X}$, the prediction horizon is initialized with deterministic state embedding and zero initial covariance, i.e.,
+\begin{equation}
+  \mu_{0 \mid k} = z_k, \quad \Sigma_{0 \mid k} = 0_{h \times h}.
+  \label{eq:moment_init}
+\end{equation}
+
+For a candidate control sequence $\{u_{i \mid k}\}_{i=0}^{H-1}$ over horizon $H$, the predicted mean and covariance propagate across step $i \in \{0, \dots, H-1\}$ via the unified mean predictor $\mathcal{M}_{\theta}(\cdot, \cdot)$ and covariance head $\mathcal{V}_{\omega}(\cdot, \cdot)$, which is described by
+\begin{align}
+  \mu_{i+1 \mid k} &= \mathcal{M}_{\theta}\!\left(\mu_{i \mid k},\, u_{i \mid k}\right), \label{eq:mean_prop} \\
+  \Sigma_{i+1 \mid k} &\approx J_{z, i \mid k}\,\Sigma_{i \mid k}\,J_{z, i \mid k}^\top + \widehat{\Sigma}_{\omega, i \mid k}, \label{eq:cov_prop}
+\end{align}
+where 
+$$J_{z, i \mid k} \triangleq \left.\frac{\partial \mathcal{M}_{\theta}(z, u_{i \mid k})}{\partial z}\right|_{z = \mu_{i \mid k}}$$ is the lifted-state Jacobian of the mean predictor, and $\widehat{\Sigma}_{\omega, i \mid k}$ denotes \eqref{eq:cov_head} evaluated at $(\mu_{i \mid k}, u_{i \mid k})$ with $J_{\phi, i \mid k} = J_{\phi}(\mu_{i+1 \mid k}^{x})$.
+Using the state projection matrix
+\begin{equation}
+  C \triangleq \begin{bmatrix} I_n & 0_{n \times (h-n)} \end{bmatrix} \in \mathbb{R}^{n \times h},
+  \label{eq:state_proj}
+\end{equation}
+the predicted physical state mean and covariance are recovered as $\mu_{i \mid k}^{x} = C \mu_{i \mid k}$ and $\Sigma_{i \mid k}^{x} = C \Sigma_{i \mid k} C^\top$. 
+
+Through this control interface, the probabilistic representation supplies downstream controllers with nominal predictions $\mu_{i \mid k}$, analytical Jacobians $J_\phi(\cdot)$, and calibrated short-horizon physical covariances $\Sigma_{i \mid k}^{x}$ for chance-constrained safety tightening, which plays an important role in Sec.~\ref{subsec:ctrl_reform}.
+
+
+\subsection{Optimization}
+
+To decouple conditional mean identification from conditional covariance calibration on standard trajectory datasets $\mathcal{D}$ while supporting both bilinear and control-lifted predictors, we adopt a two-stage optimization paradigm.
+
+\subsubsection{Stage I: Operator-Regularized Mean Learning}
+In this stage, the encoder parameters $\psi$ and predictor parameters $\theta$ are jointly optimized using one-step lifted prediction error with $L_2$ operator regularization, which is described by
+\begin{equation}
+  \mathcal{L}_{\mathrm{mean}}(\psi, \theta) = \mathcal{L}_{\mathrm{dyn}}(\psi, \theta) + \lambda_{\mathrm{L2}}\,\mathcal{L}_{\mathrm{op}}(\theta),
+  \label{eq:loss_stage1}
+\end{equation}
+where $\lambda_{\mathrm{L2}} > 0$ is a regularization weight. Specifically, over a mini-batch $\{(x^{(s)}, u^{(s)}, x_+^{(s)})\}_{s=1}^{N_{\mathrm{b}}} \subset \mathcal{D}$ of size $N_{\mathrm{b}}$ with encoded lifted states $z^{(s)} = [(x^{(s)})^\top, \operatorname{enc}_{\psi}(x^{(s)})^\top]^\top$ and $z_+^{(s)} = [(x_+^{(s)})^\top, \operatorname{enc}_{\psi}(x_+^{(s)})^\top]^\top$, the one-step lifted dynamics loss matches $\hat{\mu}_+^{(s)} = \mathcal{M}_{\theta}(z^{(s)}, u^{(s)})$ against $z_+^{(s)}$, which is given by
+\begin{equation}
+  \mathcal{L}_{\mathrm{dyn}}(\psi, \theta) = \frac{1}{N_{\mathrm{b}}} \sum_{s=1}^{N_{\mathrm{b}}} \left\| \mathcal{M}_{\theta}\!\left(z^{(s)}, u^{(s)}\right) - z_+^{(s)} \right\|_2^2,
+  \label{eq:loss_dyn}
+\end{equation}
+where either $\mathcal{M}_{\theta}^{\mathrm{bi}}$ in \eqref{eq:pred_bilinear} or $\mathcal{M}_{\theta}^{\mathrm{lift}}$ in \eqref{eq:pred_lifted} is plugged in as $\mathcal{M}_{\theta}$. The operator regularization term penalizes the squared Frobenius norms of the linear operator matrices (leaving $\theta_{\mathrm{u}}$ unregularized in Control-Lifted Mode), i.e.,
+\begin{equation}
+  \mathcal{L}_{\mathrm{op}}(\theta) = \begin{cases}
+    \|A\|_F^2 + \|B_0\|_F^2 + \|\widetilde{B}\|_F^2, & \text{Bilinear Mode}, \\
+    \|A\|_F^2 + \|B\|_F^2, & \text{Control-Lifted Mode},
+  \end{cases}
+  \label{eq:loss_op}
+\end{equation}
+which curbs excessive operator gains and improves multi-step rollout conditioning.
+
+\subsubsection{Stage II: Jacobian-Structured Covariance Calibration}
+Once $(\psi^*, \theta^*)$ have converged, they are frozen so that $\mathcal{V}_{\omega}$ calibrates predictive dispersion without perturbing the learned mean dynamics. For each transition $(x^{(s)}, u^{(s)}, x_+^{(s)}) \in \mathcal{D}$, we evaluate the frozen lifted states $z^{(s)}, z_+^{(s)}$, one-step mean prediction $\hat{\mu}_+^{(s)}$, residual $r_+^{(s)} = z_+^{(s)} - \hat{\mu}_+^{(s)} = [(r_{x,+}^{(s)})^\top, (r_{\phi,+}^{(s)})^\top]^\top$, analytical Jacobian $J_{\phi}^{(s)} = J_{\phi}(\hat{\mu}_+^{(s), x})$, and decorrelated residual $\eta_{\phi,+}^{(s)} = r_{\phi,+}^{(s)} - J_{\phi}^{(s)} r_{x,+}^{(s)}$.
+
+To calibrate the optimal $\omega$, we minimize the Gaussian negative log-likelihood (NLL) of the lifted residuals under $\widehat{\Sigma}_{\omega}^{(s)}$ in \eqref{eq:cov_head}, namely $$\frac{1}{2 N_{\mathrm{b}}} \sum_{s=1}^{N_{\mathrm{b}}} \Big((r_+^{(s)})^\top (\widehat{\Sigma}_{\omega}^{(s)})^{-1} r_+^{(s)} + \log\det \widehat{\Sigma}_{\omega}^{(s)}\Big).$$
+
+Since $L^{(s)}$ in \eqref{eq:unit_tri} is unit lower triangular, it satisfies $\det L^{(s)} \equiv 1$ and $(L^{(s)})^{-1} r_+^{(s)} = [(r_{x,+}^{(s)})^\top,\, (\eta_{\phi,+}^{(s)})^\top]^\top$ exactly. Substituting \eqref{eq:cov_head} into the NLL therefore decouples the objective cleanly into physical and off-manifold terms without any $O(h^3)$ lifted matrix inversion, and we describe the objective by the following loss function.
+\begin{equation}
+  \begin{aligned}
+    \mathcal{L}_{\mathrm{cov}}(\omega) = \frac{1}{2 N_{\mathrm{b}}} &\sum_{s=1}^{N_{\mathrm{b}}} \Big( (r_{x,+}^{(s)})^\top (\Sigma_{x,\omega}^{(s)})^{-1} r_{x,+}^{(s)} + \log\det\!\left(\Sigma_{x,\omega}^{(s)}\right) \\
+    &~+ (\eta_{\phi,+}^{(s)})^\top (D_{\phi,\omega}^{(s)})^{-1} \eta_{\phi,+}^{(s)} + \log\det\!\left(D_{\phi,\omega}^{(s)}\right) \Big).
+  \end{aligned}
+  \label{eq:loss_cov}
+\end{equation}
+
+Under \eqref{eq:cov_diag}, both $\Sigma_{x,\omega}^{(s)}$ and $D_{\phi,\omega}^{(s)}$ are diagonal, which reduces each sample's likelihood evaluation to $O(h)$ element-wise operations while still calibrating the full correlated $h \times h$ lifted covariance in \eqref{eq:cov_head} exactly.
+
+\begin{remark}[Predictive Dispersion and OOD Adaptation]\label{rem:stage2_disp}
+Because \eqref{eq:loss_cov} minimizes a zero-mean Gaussian negative log-likelihood over $r_{k+1} = d_k + \tilde{w}_k$, its population minimizer targets the conditional residual second moment $\bar{\Sigma}_{r}(x_k, u_k) = \Sigma_{\Phi}(x_k, u_k) + d_k d_k^\top$ in \eqref{eq:pred_second_moment} rather than $\Sigma_{\Phi}(x_k, u_k)$ alone, conservatively absorbing approximation mismatch $d_k d_k^\top$ for safety tightening. Moreover, because \eqref{eq:ood_shift} isolates the low-dimensional physical block, $\Delta\Sigma_v \in \mathbb{R}^{n \times n}$ can be estimated online from physical prediction residuals (Sec.~\ref{subsec:ctrl_mpc}) for retraining-free OOD adaptation.
+\end{remark}
+
+\subsubsection{Complete Procedure}
+
+Optimization proceeds in two decoupled stages as summarized in Algorithm~\ref{alg:train}: Stage~I optimizes $(\psi, \theta)$ via \eqref{eq:loss_stage1}--\eqref{eq:loss_op} to establish the smooth lifted coordinates and conditional mean predictor, and Stage~II freezes $(\psi^*, \theta^*)$ to calibrate the Jacobian-structured covariance head parameters $\omega$ via \eqref{eq:loss_cov}.
+
+\begin{figure*}[t]
+\centering
+\begin{tabular}{@{}p{0.475\linewidth}
+@{\hspace{0.02\linewidth}}|
+@{\hspace{0.02\linewidth}}
+p{0.475\linewidth}@{}}
+\begin{minipage}[t]{\linewidth}
+\begin{algorithm}[H]
+\footnotesize
+\caption{Optimization of Probabilistic Representation}
+\label{alg:train}
+\begin{algorithmic}[1]
+\Require
+  Smooth encoder $\operatorname{enc}_{\psi}$;
+  mean predictor $\mathcal{M}_{\theta}$ ($\mathcal{M}_{\theta}^{\mathrm{bi}}$ or $\mathcal{M}_{\theta}^{\mathrm{lift}}$);
+  covariance head $\mathcal{V}_{\omega}$;
+  trajectory dataset $\mathcal{D}$;
+  regularization weight $\lambda_{\mathrm{L2}} > 0$;
+  epochs $E_1, E_2$; learning rates and optimizer.
+\Ensure
+  Optimal parameters $\{\psi^*, \theta^*, \omega^*\}$.
+
+\State Initialize $\psi$, $\theta$, and $\omega$; \Comment{\textbf{Stage I: Mean Learning}}
+\For{$t = 1, \dots, E_1$}
+  \For{each mini-batch $\{(x^{(s)}, u^{(s)}, x_+^{(s)})\}_{s=1}^{N_{\mathrm{b}}} \subset \mathcal{D}$}
+    \State $\phi^{(s)} \gets \operatorname{enc}_{\psi}(x^{(s)})$,~ $\phi_+^{(s)} \gets \operatorname{enc}_{\psi}(x_+^{(s)})$;
+    \State Form $z^{(s)} = [(x^{(s)})^\top, (\phi^{(s)})^\top]^\top$ 
+    \Statex \quad\quad\quad and $z_+^{(s)} = [(x_+^{(s)})^\top, (\phi_+^{(s)})^\top]^\top$;
+    \State $\hat{\mu}_+^{(s)} \gets \mathcal{M}_{\theta}(z^{(s)}, u^{(s)})$;
+    \State Evaluate $\mathcal{L}_{\mathrm{mean}}(\psi, \theta)$ via \eqref{eq:loss_stage1}--\eqref{eq:loss_op};
+    \State Update $\psi$ and $\theta$ using gradient descent;
+  \EndFor
+\EndFor
+
+\State Freeze $(\psi^*, \theta^*)$; \Comment{\textbf{Stage II: Covariance Calibration}}
+\For{$t = 1, \dots, E_2$}
+  \For{each mini-batch $\{(x^{(s)}, u^{(s)}, x_+^{(s)})\}_{s=1}^{N_{\mathrm{b}}} \subset \mathcal{D}$}
+    \State Form frozen $z^{(s)}, z_+^{(s)}$ and predict $\hat{\mu}_+^{(s)} \gets \mathcal{M}_{\theta^*}(z^{(s)}, u^{(s)})$;
+    \State Compute residual $r_+^{(s)} \gets z_+^{(s)} - \hat{\mu}_+^{(s)}$;
+    \State Compute $J_{\phi}^{(s)} \gets J_{\phi}(\hat{\mu}_+^{(s), x})$ and $\eta_{\phi,+}^{(s)} \gets r_{\phi,+}^{(s)} - J_{\phi}^{(s)} r_{x,+}^{(s)}$;
+    \State Output $\Sigma_{x,\omega}^{(s)}, D_{\phi,\omega}^{(s)}$ via \eqref{eq:cov_diag};
+    \State Evaluate decoupled NLL $\mathcal{L}_{\mathrm{cov}}(\omega)$ via \eqref{eq:loss_cov};
+    \State Update $\omega$ using gradient descent;
+  \EndFor
+\EndFor
+% \State \Return $\{\psi^*, \theta^*, \omega^*\}$.
+\end{algorithmic}
+\end{algorithm}
+\end{minipage}
+&
+\begin{minipage}[t]{\linewidth}
+\begin{algorithm}[H]
+\footnotesize
+\caption{Chance-Constrained Manifold Koopman MPC}
+\label{alg:ctrl}
+\begin{algorithmic}[1]
+\Require
+  Trained modules $\{\operatorname{enc}_{\psi^*}, \mathcal{M}_{\theta^*}, \mathcal{V}_{\omega^*}\}$;
+  projection $C$;
+  horizon $H$;
+  weights $(Q, R, w_1, w_2)$;
+  safe set $(\Gamma_x, \gamma_x)$ and quantiles $\{\kappa_\ell\}$;
+  EWMA $\alpha_{\mathrm{ewma}} \in (0,1)$, cap $\bar{\sigma}_{\Delta}^2 > 0$;
+  mode $\in \{\text{Bilinear}, \text{Control-Lifted}\}$.
+\Ensure
+  Applied physical control inputs $u_k$ for $k = 0, 1, \dots$.
+\State Compute $(A_x, B_x)$ at $x_\star$ via \eqref{eq:manifold_lin}; \Comment{\textbf{Offline Initialization}}
+\State Solve DARE \eqref{eq:phys_dare} for $(P_x, K_x)$ and set $\widetilde{P}_f \gets C^\top P_x C$;
+\State Precompute $\mathbf{M}_z$ (and $\mathbf{M}_\xi, \mathbf{M}_\xi^\top \mathbf{Q}_H \mathbf{M}_\xi, \mathbf{G}$ in Control-Lifted);
+\State Measure $x_0$; initialize $\bar{u}_{i \mid 0} \gets 0_m$ and $S_0, \Delta\widehat{\Sigma}_{v,0} \gets 0_{n \times n}$;
+\For{$k = 0, 1, 2, \dots$} \Comment{\textbf{Online Calibration and Control}}
+  \If{$k \ge 1$}
+    \State Compute $r_{x,k} \gets x_k - C\mathcal{M}_{\theta^*}(z_{k-1}, u_{k-1})$;
+    \State Update $S_k$ and $\Delta\widehat{\Sigma}_{v,k}$ via \eqref{eq:ood_est};
+  \EndIf
+  \State Encode $z_k \gets [x_k^\top,\, \operatorname{enc}_{\psi^*}(x_k)^\top]^\top$;
+  \State Initialize $\bar{\mu}_{0 \mid k} \gets z_k$ and $\bar{\Sigma}_{0 \mid k} \gets 0_{h \times h}$;
+  \For{$i = 0, \dots, H-1$}
+    \State Propagate $\bar{\mu}_{i+1 \mid k}, \bar{\Sigma}_{i+1 \mid k}$ via \eqref{eq:warm_rollout} with $\Delta\widehat{\Sigma}_{v,k}$ in \eqref{eq:ood_shift};
+    \State Project $\bar{\Sigma}_{i+1 \mid k}^{x} \gets C\bar{\Sigma}_{i+1 \mid k}C^\top$ and tighten $\tilde{\gamma}_{i+1 \mid k}$ via \eqref{eq:tightened_rhs};
+  \EndFor
+  \State Assemble QP data $(\mathbf{H}_k, \mathbf{f}_k, \mathbf{G}_k, \mathbf{b}_k, \underline{\boldsymbol{\xi}}_k, \overline{\boldsymbol{\xi}}_k)$ via \eqref{eq:qp_mats};
+  \State Solve convex QP \eqref{eq:cc_qp} for $(\boldsymbol{\xi}_k^*, \mathbf{s}_k^*)$;
+  \State Recover $\{\hat{u}_{i \mid k}\}_{i=0}^{H-1}$ via \eqref{eq:ctrl_recovery} and apply $u_k \gets \hat{u}_{0 \mid k}$ to \eqref{eq:sys_noisy};
+  \State Store physical block $\Sigma_{x,\omega,k}$ from $\mathcal{V}_{\omega^*}(z_k, u_k)$;
+  \State Shift $\bar{u}_{i \mid k+1} \gets \hat{u}_{i+1 \mid k}$ ($i < H-1$);
+  \State Shift $\bar{u}_{H-1 \mid k+1} \gets \hat{u}_{H-1 \mid k}$;
+  \State Measure next state $x_{k+1}$;
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+\end{minipage}
+\end{tabular}
+\label{fig:algs}
+\end{figure*}
+
+\section{Uncertainty-Aware Controller}
+\label{sec:ctrl}
+
+Building upon the probabilistic representation in Sec.~\ref{sec:prob_rep}, this section reformulates the chance-constrained stochastic optimal control problem \eqref{eq:socp} in terms of lifted moments. Manifold-consistent terminal stabilization is introduced to prevent re-encoding instability, and we synthesize a millisecond-level condensed convex quadratic program (QP). Ultimately, we establish strict recursive feasibility and mean-square ultimate boundedness of the proposed controller.
+
+\subsection{Unified Control Model and Moment-Based Reformulation}
+\label{subsec:ctrl_reform}
+
+To accommodate both the bilinear predictor $\mathcal{M}_{\theta}^{\mathrm{bi}}$ in \eqref{eq:pred_bilinear} and the control-lifted predictor $\mathcal{M}_{\theta}^{\mathrm{lift}}$ in \eqref{eq:pred_lifted} within a single synthesis framework, we write the one-step lifted transition in unified control-affine form, i.e.,
+\begin{equation}
+  z_{k+1} = A z_k + \mathcal{B}(z_k)\,\xi_k + d_k + \tilde{w}_k,
+  \label{eq:unified_sys}
+\end{equation}
+where $\xi_k \in \mathbb{R}^m$ is the effective control input, $d_k \in \mathbb{R}^h$ captures deterministic approximation mismatch as in \eqref{eq:lifted_decomp}, and $\tilde{w}_k \in \mathbb{R}^h$ denotes the zero-mean stochastic innovation with conditional covariance $\Sigma_{\Phi}(x_k, u_k)$. 
+The effective input matrix $\mathcal{B}(z_k) \in \mathbb{R}^{h \times m}$ and effective input $\xi_k$ are instantiated as:
+\begin{itemize}
+  \item \texttt{Bilinear:} $\mathcal{B}(z_k) = B_0 + \widetilde{B}\left(I_m \otimes z_k\right)$ and $\xi_k = u_k$.
+  \item \texttt{Control-Lifted:} $\mathcal{B}(z_k) = B$ and $\xi_k = u_k^{\Phi}$, where $g_u(x_k) \in [\underline{g}_u, \overline{g}_u]$ with $\underline{g}_u > 0_m$.
+\end{itemize}
+
+For box-constrained physical inputs described by 
+$$\mathbb{U} = \{u \in \mathbb{R}^m : \underline{u} \le u \le \overline{u}\},$$
+the admissible effective input box at $x$ is $[\underline{\xi}(x),\, \overline{\xi}(x)]$, with $(\underline{\xi}(x), \overline{\xi}(x)) = (\underline{u}, \overline{u})$ in bilinear mode and $(\underline{\xi}(x), \overline{\xi}(x)) =(\underline{u} \odot g_u(x),\, \overline{u} \odot g_u(x))$ in control-lifted mode.
+
+Given a bounded desired physical trajectory $\{x_{k+i}^{\mathrm{ref}}\}_{i=0}^{H} \subset \mathbb{X}$ and its lifted counterpart $\{z_{k+i}^{\mathrm{ref}}\}_{i=0}^{H}$, we lift the physical stage and terminal weights in \eqref{eq:socp} via $C$ in \eqref{eq:state_proj}, i.e.,
+\begin{equation}
+  \widetilde{Q} \triangleq C^\top Q C \in \mathbb{R}^{h \times h}, \quad
+  \widetilde{P}_f \triangleq C^\top P_f C \in \mathbb{R}^{h \times h}.
+  \label{eq:lifted_weights}
+\end{equation}
+
+Because $x_{i \mid k} = C z_{i \mid k}$ has predicted mean $\mu_{i \mid k}^{x} = C \mu_{i \mid k}$ and covariance $\Sigma_{i \mid k}^{x} = C \Sigma_{i \mid k} C^\top$, the expected stage tracking cost admits the following exact decomposition, i.e.,
+\begin{equation}
+  \mathbb{E}\!\left[\|x_{i \mid k} - x_{k+i}^{\mathrm{ref}}\|_Q^2\right]
+  = \|\mu_{i \mid k} - z_{k+i}^{\mathrm{ref}}\|_{\widetilde{Q}}^2 + \operatorname{Tr}\!\left(\widetilde{Q}\,\Sigma_{i \mid k}\right),
+  \label{eq:cost_decomp}
+\end{equation}
+with the analogous expression for the terminal cost. Likewise, 
+$$u_{i \mid k}^\top R u_{i \mid k} = \|\xi_{i \mid k}\|_{\widetilde{R}(x_{i \mid k})}^2,$$ 
+where $\widetilde{R}(x) \triangleq R$ in bilinear mode and $\widetilde{R}(x) \triangleq \operatorname{diag}(g_u(x))^{-1} R \operatorname{diag}(g_u(x))^{-1} \succ 0$ in control-lifted mode.
+
+For the polytopic safe set $\mathbb{X}_{\mathrm{safe}}$ in \eqref{eq:safe_set}, approximating each half-space chance constraint $\mathbb{P}(\Gamma_{x,\ell}^\top x_{i \mid k} \le \gamma_{x,\ell} \mid \mathcal{F}_k) \ge 1 - \epsilon_\ell$ in \eqref{eq:socp} via its predicted physical mean and covariance yields the deterministic covariance-tightened set, which is defined by
+\begin{equation}
+\begin{aligned}
+\widetilde{\mathbb{X}}_{i \mid k}\!\left(\Sigma_{i \mid k}^{x}\right) \triangleq &
+  \left\{x \in \mathbb{R}^n : \Gamma_{x,\ell}^\top x \le \gamma_{x,\ell} - \kappa_\ell\sqrt{\Gamma_{x,\ell}^\top \Sigma_{i \mid k}^{x} \Gamma_{x,\ell}}, \right.\\
+  & \qquad\qquad\qquad\qquad\qquad\qquad~\left. \forall \ell \in \{1,\dots,n_c\}\right\},    
+\end{aligned}
+  \label{eq:tightened_set}
+\end{equation}
+where $\kappa_\ell = \sqrt{2}\,\operatorname{erf}^{-1}(1 - 2\epsilon_\ell)$ for single-sided Gaussian risk, with $\operatorname{erf}(z) \triangleq \frac{2}{\sqrt{\pi}}\int_0^z \exp(-t^2)\,\mathrm{d}t$ (or $\kappa_\ell = \sqrt{(1 - \epsilon_\ell)/\epsilon_\ell}$ via Cantelli's inequality for distribution-free bounds). Substituting \eqref{eq:lifted_weights}--\eqref{eq:tightened_set} into \eqref{eq:socp}, we reformulate \eqref{eq:socp} into the following form.
+\begin{equation}
+  \begin{aligned}
+    \min_{\{\xi_{i \mid k}\}_{i=0}^{H-1}} \;& \sum_{i=0}^{H-1} \Big( \|\mu_{i \mid k} - z_{k+i}^{\mathrm{ref}}\|_{\widetilde{Q}}^2 + \|\xi_{i \mid k}\|_{\widetilde{R}(\mu_{i \mid k}^{x})}^2 \Big) \\
+    &\quad + \|\mu_{H \mid k} - z_{k+H}^{\mathrm{ref}}\|_{\widetilde{P}_f}^2 + \mathcal{J}_{\mathrm{cov}} \\
+    \text{s.t. } \;& \mu_{i+1 \mid k} = A \mu_{i \mid k} + \mathcal{B}(\mu_{i \mid k})\,\xi_{i \mid k}, \quad \mu_{0 \mid k} = z_k, \\
+    & C \mu_{i \mid k} \in \widetilde{\mathbb{X}}_{i \mid k}\!\left(\Sigma_{i \mid k}^{x}\right), \quad i = 1, \dots, H, \\
+    & \underline{\xi}(\mu_{i \mid k}^{x}) \le \xi_{i \mid k} \le \overline{\xi}(\mu_{i \mid k}^{x}), \quad i = 0, \dots, H-1,
+  \end{aligned}
+  \label{eq:moment_ocp}
+\end{equation}
+with $\mathcal{J}_{\mathrm{cov}} \triangleq \sum_{i=0}^{H-1}\operatorname{Tr}(\widetilde{Q}\,\Sigma_{i \mid k}) + \operatorname{Tr}(\widetilde{P}_f\,\Sigma_{H \mid k})$.
+
+\subsection{Manifold-Consistent Terminal Stabilization}
+\label{subsec:ctrl_manifold}
+
+In receding-horizon Koopman control, $x_k$ is re-encoded onto the lifting manifold at every step. A subtle failure mode arises if the terminal weight $\widetilde{P}_f$ is obtained by solving a standard $h$-dimensional discrete algebraic Riccati equation (DARE) for $(A, \mathcal{B}_\star, \widetilde{Q}, R_\star)$ in the full lifted space: because off-manifold coordinates are unexcited during training, the $h$-dimensional DARE can assign large gains along off-manifold directions that destabilize the plant once states are re-encoded onto the physical manifold. To address this issue, we reuse the analytical encoder Jacobian $J_\phi(\cdot)$ from Sec.~\ref{sec:prob_rep} to project the local lifted dynamics onto the physical state manifold. 
+
+Consider a nominal reference operating point $(x_\star, 0_m)$ with lifted state $z_\star \triangleq \Phi(x_\star)$, lifting Jacobian $J_{\Phi,\star} \triangleq J_\Phi(x_\star) = [I_n^\top,\, J_\phi(x_\star)^\top]^\top \in \mathbb{R}^{h \times n}$, input matrix $\mathcal{B}_\star \triangleq \mathcal{B}(z_\star)$, and input weight $R_\star \triangleq \widetilde{R}(x_\star)$. Because both predictors in \eqref{eq:pred_bilinear} and \eqref{eq:pred_lifted} satisfy $\left.\frac{\partial \mathcal{M}_{\theta^*}(z, u)}{\partial z}\right|_{(z_\star, 0_m)} = A$, differentiating the re-encoded physical transition at $(x_\star, 0_m)$ yields the exact $n$-dimensional local physical linearization, which is described by
+\begin{equation}
+  A_x \triangleq C A J_{\Phi,\star} \in \mathbb{R}^{n \times n}, \quad
+  B_x \triangleq C \mathcal{B}_\star \in \mathbb{R}^{n \times m}.
+  \label{eq:manifold_lin}
+\end{equation}
+
+Assuming $(A_x, B_x)$ is stabilizable and $(Q^{1/2}, A_x)$ is detectable, we solve the $n$-dimensional physical DARE
+\begin{equation}
+  P_x = Q + A_x^\top P_x A_x - A_x^\top P_x B_x \left(R_\star + B_x^\top P_x B_x\right)^{-1} B_x^\top P_x A_x,
+  \label{eq:phys_dare}
+\end{equation}
+with optimal physical feedback gain 
+$$K_x \triangleq -(R_\star + B_x^\top P_x B_x)^{-1} B_x^\top P_x A_x \in \mathbb{R}^{m \times n}.$$
+Setting $P_f = P_x$ in \eqref{eq:lifted_weights}, we embed $P_x$ into the lifted space as the manifold-projected terminal weight and define the associated ancillary lifted gain, which is given by
+\begin{equation}
+  \widetilde{P}_f \triangleq C^\top P_x C \in \mathbb{R}^{h \times h}, \quad
+  K_{\mathrm{anc}} \triangleq K_x C \in \mathbb{R}^{m \times h}.
+  \label{eq:manifold_terminal}
+\end{equation}
+
+To characterize the local stability achieved by \eqref{eq:manifold_terminal}, define the tangent-space invariance residuals at $x_\star$ by
+\begin{equation}
+  E_A \triangleq A J_{\Phi,\star} - J_{\Phi,\star} A_x \in \mathbb{R}^{h \times n}, ~
+  E_B \triangleq \mathcal{B}_\star - J_{\Phi,\star} B_x \in \mathbb{R}^{h \times m},
+  \label{eq:tangent_res}
+\end{equation}
+and let $K_0^{(H)} \in \mathbb{R}^{m \times h}$ denote the first-step feedback gain of the unconstrained $H$-step lifted LQT problem linearized at $(z_\star, 0_m)$ with weights $(\widetilde{Q}, R_\star, \widetilde{P}_f)$.
+
+\begin{proposition}[Local Stabilization and Horizon Consistency]\label{prop:manifold_dare}
+Suppose $(A_x, B_x)$ in \eqref{eq:manifold_lin} is stabilizable, $(Q^{1/2}, A_x)$ is detectable, and $\widetilde{P}_f = C^\top P_x C$ is constructed from the unique positive semi-definite solution $P_x$ of \eqref{eq:phys_dare}. Then:
+\begin{enumerate}
+  \item For $H = 1$, the unconstrained $H$-step lifted gain recovers $K_0^{(1)} J_{\Phi,\star} = K_x$ exactly, and the re-encoded physical closed-loop Jacobian satisfies $$\rho\!\left(C(A + \mathcal{B}_\star K_0^{(1)}) J_{\Phi,\star}\right) = \rho(A_x + B_x K_x) < 1.$$
+  \item For $H \ge 1$, if $E_A = 0$ and $E_B = 0$, then $K_0^{(H)} J_{\Phi,\star} = K_x$ holds identically and $\widetilde{P}_f$ is a tangent-manifold Bellman fixed point with value $V_H(J_{\Phi,\star}\delta x) = \delta x^\top P_x \delta x$. Moreover, there exists $\delta_H > 0$ such that whenever $\|E_A\|_2 + \|E_B\|_2 < \delta_H$, the re-encoded closed loop remains strictly Schur stable, i.e.,
+  $$\rho\!\left(C(A + \mathcal{B}_\star K_0^{(H)}) J_{\Phi,\star}\right) < 1.$$
+\end{enumerate}
+\end{proposition}
+
+See Appendix~\ref{app:proof_prop_dare} for the proof of Proposition~\ref{prop:manifold_dare}.
+Practically, Proposition~\ref{prop:manifold_dare} shows that projecting $(A, \mathcal{B}_\star)$ onto $\operatorname{im}(J_{\Phi,\star})$ prior to solving the DARE eliminates off-manifold conditioning artifacts and enables accurate short-horizon control within the representation's calibrated fidelity window. For global maneuvers spanning strongly curved operating regimes, \eqref{eq:manifold_lin}--\eqref{eq:manifold_terminal} naturally generalizes to piecewise scheduling $\widetilde{P}_f(x_\star)$ along reference waypoints $(x_\star, u_\star)$ by replacing $A$ in \eqref{eq:manifold_lin} with the local state Jacobian $J_z(z_\star, u_\star) \triangleq \left.\frac{\partial \mathcal{M}_{\theta^*}(z, u_\star)}{\partial z}\right|_{z = z_\star}$, which reduces to $A$ at $u_\star = 0_m$.
+
+\begin{remark}[Mechanism of Full-Dimensional DARE Instability]\label{rem:dare_instab}
+At $(x_\star, 0_m)$, per-step physical re-encoding acts on tangent perturbations as the oblique projection $J_{\Phi,\star} C = \left[\begin{smallmatrix} I_n & 0 \\ J_\phi(x_\star) & 0 \end{smallmatrix}\right]$, which satisfies $(J_{\Phi,\star} C)^2 = J_{\Phi,\star} C$ but has spectral norm $\|J_{\Phi,\star} C\|_2 = \sqrt{1 + \|J_\phi(x_\star)\|_2^2} > 1$. Consequently, the non-zero eigenvalues of a re-encoded $h$-dimensional DARE feedback $K_h$ coincide with those of $C(A + \mathcal{B}_\star K_h)J_{\Phi,\star}$, which can exceed unity even when $\rho(A + \mathcal{B}_\star K_h) < 1$.
+\end{remark}
+
+
+\subsection{Chance-Constrained Manifold Koopman MPC}
+\label{subsec:ctrl_mpc}
+
+Combining the calibrated covariance head $\widehat{\Sigma}_{\omega,k}$ in \eqref{eq:cov_head} with the manifold-projected terminal pair $(\widetilde{P}_f, K_{\mathrm{anc}})$ in \eqref{eq:manifold_terminal}, we solve \eqref{eq:moment_ocp} in real time via a warm-started, condensed, soft-constrained convex QP over a short horizon $H$.
+
+\subsubsection{Online OOD Shift Estimation}
+To enable retraining-free adaptation when deployment dispersion exceeds the training level, we causally estimate the excess physical predictive second moment $\Delta\widehat{\Sigma}_{v,k} \in \mathbb{R}^{n \times n}$ from one-step physical prediction residuals. Initializing $S_0 = 0_{n \times n}$ and $\Delta\widehat{\Sigma}_{v,0} = 0_{n \times n}$, upon measuring $x_k$ ($k \ge 1$) we compute the physical prediction residual $r_{x,k} \triangleq x_k - C\mathcal{M}_{\theta^*}(z_{k-1}, u_{k-1})$ and update an exponentially weighted moving average (EWMA) with forgetting factor $\alpha_{\mathrm{ewma}} \in (0, 1)$, which is described by
+\begin{equation}
+  \begin{aligned}
+    S_k &= (1 - \alpha_{\mathrm{ewma}}) S_{k-1} + \alpha_{\mathrm{ewma}}\!\left(r_{x,k} r_{x,k}^\top - \Sigma_{x,\omega,k-1}\right), \\
+    \Delta\widehat{\Sigma}_{v,k} &= \Pi_{[0,\, \bar{\sigma}_{\Delta}^2 I_n]}(S_k),
+  \end{aligned}
+  \label{eq:ood_est}
+\end{equation}
+where $\Sigma_{x,\omega,k-1}$ is the Stage~II physical block evaluated at $(z_{k-1}, u_{k-1})$, and $\Pi_{[0,\, \bar{\sigma}_{\Delta}^2 I_n]}(\cdot)$ projects onto symmetric matrices with eigenvalues clipped to $[0, \bar{\sigma}_{\Delta}^2]$. This bounded PSD projection prevents negative variance estimates and outlier-induced conservatism while keeping $\Delta\widehat{\Sigma}_{v,k}$ strictly $\mathcal{F}_k$-measurable. Note that $\mathbb{E}[r_{x,k} r_{x,k}^\top - \Sigma_{x,\omega,k-1} \mid x_{k-1}, u_{k-1}]$ equals $\Delta\Sigma_v$ whenever Stage~II accurately calibrates the training physical residual second moment $\Sigma_v^{\mathrm{train}} + d_{x,k-1}d_{x,k-1}^\top$, and otherwise conservatively absorbs local unmodeled mismatch shifts, and the forgetting factor $\alpha_{\mathrm{ewma}}$ balances adaptation speed against sampling fluctuations and the positive rectification bias induced by the PSD projection under noise.
+
+\subsubsection{Feedback-Stabilized Covariance Propagation}
+To decouple covariance prediction from the current QP decision variables while keeping predicted dispersion bounded on open-loop unstable plants, we maintain a warm-start physical input sequence $\{\bar{u}_{i \mid k}\}_{i=0}^{H-1} \subset \mathbb{U}$. Starting from $\bar{\mu}_{0 \mid k} = z_k$ and $\bar{\Sigma}_{0 \mid k} = 0_{h \times h}$, we roll out the nominal lifted trajectory and feedback-stabilized covariance for $i = 0,\dots,H-1$ by
+\begin{equation}
+  \begin{cases}
+    \bar{\mu}_{i+1 \mid k} = \mathcal{M}_{\theta^*}(\bar{\mu}_{i \mid k},\, \bar{u}_{i \mid k}), \\
+    ~~~\widetilde{J}_{i \mid k}= \bar{J}_{i \mid k} + \mathcal{B}_{i \mid k} K_x C, \\
+    \bar{\Sigma}_{i+1 \mid k} = \widetilde{J}_{i \mid k}\,\bar{\Sigma}_{i \mid k}\,\widetilde{J}_{i \mid k}^\top + \widehat{\Sigma}_{\omega, i \mid k}^{\mathrm{shift}},
+  \end{cases}
+  \label{eq:warm_rollout}
+\end{equation}
+where $\mathcal{B}_{i \mid k} \triangleq \mathcal{B}(\bar{\mu}_{i \mid k})$, $\bar{J}_{i \mid k} \triangleq \left.\frac{\partial \mathcal{M}_{\theta^*}(z, \bar{u}_{i \mid k})}{\partial z}\right|_{z = \bar{\mu}_{i \mid k}}$, and $\widehat{\Sigma}_{\omega, i \mid k}^{\mathrm{shift}}$ evaluates \eqref{eq:cov_head} shifted by $\Delta\widehat{\Sigma}_{v,k}$ via \eqref{eq:ood_shift} at $(\bar{\mu}_{i \mid k}, \bar{u}_{i \mid k})$ with $\bar{J}_{\phi, i \mid k} = J_{\phi}(\bar{\mu}_{i+1 \mid k}^{x})$. Projecting onto physical coordinates gives $\bar{\Sigma}_{i \mid k}^{x} = C\bar{\Sigma}_{i \mid k}C^\top$ and the tightened right-hand sides for $i = 1,\dots,H$ and $\ell = 1,\dots,n_c$, i.e.,
+\begin{equation}
+  \tilde{\gamma}_{i \mid k, \ell} \triangleq \gamma_{x, \ell} - \kappa_\ell \sqrt{\max\!\left(\Gamma_{x, \ell}^\top \bar{\Sigma}_{i \mid k}^{x} \Gamma_{x, \ell},\, 0\right)}.
+  \label{eq:tightened_rhs}
+\end{equation}
+
+\subsubsection{Condensed Soft-Constrained Convex QP}
+Freezing $\mathcal{B}_{i \mid k}$, $\widetilde{R}_{i \mid k} \triangleq \widetilde{R}(\bar{\mu}_{i \mid k}^x)$, and effective box bounds $(\underline{\xi}_{i \mid k}, \overline{\xi}_{i \mid k}) \triangleq (\underline{\xi}(\bar{\mu}_{i \mid k}^x), \overline{\xi}(\bar{\mu}_{i \mid k}^x))$ along the nominal rollout, the bias-free $H$-step lifted prediction over stacked inputs $\boldsymbol{\xi} \triangleq [\xi_{0 \mid k}^\top, \dots, \xi_{H-1 \mid k}^\top]^\top \in \mathbb{R}^{Hm}$ condenses to
+\begin{equation}
+  \boldsymbol{\mu} \triangleq \begin{bmatrix} \mu_{1 \mid k} \\ \vdots \\ \mu_{H \mid k} \end{bmatrix} = \mathbf{M}_z z_k + \mathbf{M}_{\xi, k}\,\boldsymbol{\xi},
+  \label{eq:condensed_pred}
+\end{equation}
+where the $i$-th block row ($i = 1,\dots,H$) of $\mathbf{M}_z \in \mathbb{R}^{Hh \times h}$ is $A^i$, and the $(i, j)$ block ($j = 0,\dots,H-1$) of $\mathbf{M}_{\xi, k} \in \mathbb{R}^{Hh \times Hm}$ is $A^{i-1-j} \mathcal{B}_{j \mid k}$ for $i > j$ and $0_{h \times m}$ otherwise.
+
+Define $\mathbf{Q}_H \triangleq \operatorname{blkdiag}(\widetilde{Q},\dots,\widetilde{Q},\widetilde{P}_f) \in \mathbb{R}^{Hh \times Hh}$, $\mathbf{R}_k \triangleq \operatorname{blkdiag}(\widetilde{R}_{0 \mid k},\dots,\widetilde{R}_{H-1 \mid k}) \in \mathbb{R}^{Hm \times Hm}$, stacked references $\mathbf{z}_k^{\mathrm{ref}} \triangleq [(z_{k+1}^{\mathrm{ref}})^\top,\dots,(z_{k+H}^{\mathrm{ref}})^\top]^\top$, stacked tightened limits $\tilde{\boldsymbol{\gamma}}_k \triangleq [\tilde{\gamma}_{1 \mid k}^\top,\dots,\tilde{\gamma}_{H \mid k}^\top]^\top \in \mathbb{R}^{H n_c}$, and stacked box limits $\underline{\boldsymbol{\xi}}_k, \overline{\boldsymbol{\xi}}_k \in \mathbb{R}^{Hm}$. Setting $\mathbf{C}_\Gamma \triangleq I_H \otimes (\Gamma_x C)$, we obtain the following condensed QP matrices.
+\begin{equation}
+  \begin{aligned}
+    \mathbf{H}_k &= \mathbf{M}_{\xi, k}^\top \mathbf{Q}_H \mathbf{M}_{\xi, k} + \mathbf{R}_k,& 
+    \mathbf{f}_k &= \mathbf{M}_{\xi, k}^\top \mathbf{Q}_H \!\left(\mathbf{M}_z z_k - \mathbf{z}_k^{\mathrm{ref}}\right), \\
+    \mathbf{G}_k &= \mathbf{C}_\Gamma \mathbf{M}_{\xi, k}, &
+    \mathbf{b}_k &= \tilde{\boldsymbol{\gamma}}_k - \mathbf{C}_\Gamma \mathbf{M}_z z_k.
+  \end{aligned}
+  \label{eq:qp_mats}
+\end{equation}
+
+Note that in Control-Lifted Mode, $\mathcal{B}_{j \mid k} \equiv B$ is constant, so $\mathbf{M}_z$, $\mathbf{M}_{\xi,k} \equiv \mathbf{M}_\xi$, the state Hessian $\mathbf{M}_\xi^\top \mathbf{Q}_H \mathbf{M}_\xi$, and the constraint matrix $\mathbf{G}_k \equiv \mathbf{G}$ are precomputed once offline; online updates are reduced solely to the diagonal input block $\mathbf{R}_k$ and the vectors $(\mathbf{f}_k, \mathbf{b}_k, \underline{\boldsymbol{\xi}}_k, \overline{\boldsymbol{\xi}}_k)$.
+
+Because chance constraints enforce quantile-based probabilistic margins rather than worst-case margins over $\mathbb{X}_{\mathrm{safe}} \subset \mathbb{X}$ under bounded actuator limits $\mathbb{U}$, rare noise realizations within the support exceeding the $\kappa_\ell$-quantile can still render hard tightened constraints temporarily infeasible. We therefore introduce nonnegative per-step, per-constraint slack variables $\mathbf{s} \in \mathbb{R}_{\ge 0}^{H n_c}$ with exact linear-quadratic penalty weights $w_1, w_2 > 0$ to guarantee strict recursive feasibility, i.e.,
+\begin{equation}
+  \begin{aligned}
+    \min_{\boldsymbol{\xi} \in \mathbb{R}^{Hm},\; \mathbf{s} \in \mathbb{R}^{H n_c}} \;& \boldsymbol{\xi}^\top \mathbf{H}_k \boldsymbol{\xi} + 2\,\mathbf{f}_k^\top \boldsymbol{\xi} + w_1 \mathbf{1}_{H n_c}^\top \mathbf{s} + w_2 \|\mathbf{s}\|_2^2 \\
+    \text{s.t. } \;& \mathbf{G}_k \boldsymbol{\xi} - \mathbf{s} \le \mathbf{b}_k, \\
+    & \underline{\boldsymbol{\xi}}_k \le \boldsymbol{\xi} \le \overline{\boldsymbol{\xi}}_k, \quad \mathbf{s} \ge 0.
+  \end{aligned}
+  \label{eq:cc_qp}
+\end{equation}
+\begin{remark}[From Risk Margins to Safety Probability]\label{rem:prob_bridge}
+Suppose at step $k$ that the slack is inactive ($\mathbf{s}_k^* = 0$), the predicted mean has non-positive outward bias $\Gamma_{x,\ell}^\top(\mathbb{E}[x_{i \mid k} \mid \mathcal{F}_k] - \mu_{i \mid k}^x) \le 0$, and the propagated variance upper-bounds the true directional variance $\Gamma_{x,\ell}^\top \bar{\Sigma}_{i \mid k}^x \Gamma_{x,\ell} \ge \operatorname{Var}(\Gamma_{x,\ell}^\top x_{i \mid k} \mid \mathcal{F}_k)$. Then \eqref{eq:tightened_rhs} rigorously guarantees $\mathbb{P}(\Gamma_{x,\ell}^\top x_{i \mid k} \le \gamma_{x,\ell} \mid \mathcal{F}_k) \ge 1 - \epsilon_\ell$ via Cantelli's inequality ($\kappa_\ell = \sqrt{(1 - \epsilon_\ell)/\epsilon_\ell}$); the tighter Gaussian quantile ($\kappa_\ell = \sqrt{2}\,\operatorname{erf}^{-1}(1 - 2\epsilon_\ell)$) holds when $\Gamma_{x,\ell}^\top x_{i \mid k} \mid \mathcal{F}_k$ is conditionally Gaussian. In practice, because truncation bias, linearized covariance propagation, and rare slack activations can violate these idealized conditions, \eqref{eq:tightened_rhs} serves as a tractable surrogate risk margin whose empirical violation rates are audited in Sec.~\ref{sec:sim}.
+\end{remark}
+
+\subsubsection{Control Recovery and Warm-Start Shift}
+Let $(\boldsymbol{\xi}_k^*, \mathbf{s}_k^*)$ denote the optimal solution of \eqref{eq:cc_qp}, partitioned as $\boldsymbol{\xi}_k^* = [(\xi_{0 \mid k}^*)^\top, \dots, (\xi_{H-1 \mid k}^*)^\top]^\top$. With $g_{u, i \mid k} \triangleq g_u(\bar{\mu}_{i \mid k}^x)$, we recover the planned physical input sequence via
+\begin{equation}
+  \hat{u}_{i \mid k} = \begin{cases}
+    \Pi_{\mathbb{U}}\!\left(\xi_{i \mid k}^*\right), & \text{Bilinear Mode}, \\
+    \Pi_{\mathbb{U}}\!\left(\xi_{i \mid k}^* \oslash g_{u, i \mid k}\right), & \text{Control-Lifted Mode},
+  \end{cases}
+  \label{eq:ctrl_recovery}
+\end{equation}
+where $\Pi_{\mathbb{U}}(\cdot)$ guards against minor numerical solver tolerances while preserving exact feasibility $\hat{u}_{i \mid k} \in \mathbb{U}$. The first input $u_k = \hat{u}_{0 \mid k}$ is applied to \eqref{eq:sys_noisy}, and the shifted sequence $\bar{u}_{i \mid k+1} = \hat{u}_{i+1 \mid k}$, $\bar{u}_{H-1 \mid k+1} = \hat{u}_{H-1 \mid k}$ warm-starts step $k+1$.
+
+\subsection{Feasibility and Mean-Square Ultimate Boundedness}
+
+We now establish recursive feasibility of \eqref{eq:cc_qp} and closed-loop mean-square ultimate boundedness (MSUB) directly in the $n$-dimensional physical re-encoded coordinates. Specifically, let $\mathbf{E}_0 \triangleq [I_m,\, 0_{m \times (H-1)m}]$ extract the first control block, and define the unconstrained condensed LQT gain and feedforward vector at step $k$, which is described by
+\begin{equation}
+  K_k \triangleq -\mathbf{E}_0 \mathbf{H}_k^{-1} \mathbf{M}_{\xi, k}^\top \mathbf{Q}_H \mathbf{M}_z, \quad
+  k_k \triangleq \mathbf{E}_0 \mathbf{H}_k^{-1} \mathbf{M}_{\xi, k}^\top \mathbf{Q}_H \mathbf{z}_k^{\mathrm{ref}}.
+  \label{eq:unc_lqt}
+\end{equation}
+
+Along convex $\mathbb{X}$, define the path-averaged lifting Jacobian $\bar{J}_{\Phi,k} \triangleq \int_0^1 J_\Phi(x_k^{\mathrm{ref}} + \tau e_k)\,d\tau \in \mathbb{R}^{h \times n}$ for the tracking error, the re-encoded physical closed-loop transition matrix
+\begin{equation}
+  A_{\mathrm{cl}, k} \triangleq C\!\left(A + \mathcal{B}(z_k) K_k\right)\bar{J}_{\Phi, k} \in \mathbb{R}^{n \times n},
+  \label{eq:phys_acl}
+\end{equation}
+and its state transition matrix
+\begin{equation}
+  \Psi(k, j) \triangleq \begin{cases}
+    A_{\mathrm{cl}, k-1} A_{\mathrm{cl}, k-2} \cdots A_{\mathrm{cl}, j}, & k > j, \\
+    I_n, & k = j.
+  \end{cases}
+  \label{eq:ltv_stm}
+\end{equation}
+
+\begin{theorem}[Recursive Feasibility and Conditional MSUB]\label{thm:msub}
+Suppose Assumptions~\ref{assump:compact} and~\ref{assump:noise} hold, $Q \succeq 0$, $P_x \succeq 0$, $R \succ 0$, $w_1, w_2 > 0$, and the learned modules $(\operatorname{enc}_{\psi^*}, \mathcal{M}_{\theta^*}, \mathcal{V}_{\omega^*})$ are continuous on compact sets. Then:
+\begin{enumerate}
+  \item \emph{(Strict Recursive Feasibility and Uniqueness)} For every $k \in \mathbb{N}$, any measured state $x_k \in \mathbb{R}^n$, and any finite tightened bound $\tilde{\boldsymbol{\gamma}}_k \in \mathbb{R}^{H n_c}$, the soft-constrained QP \eqref{eq:cc_qp} is feasible and strictly convex, admitting a unique global minimizer $(\boldsymbol{\xi}_k^*, \mathbf{s}_k^*)$.
+  \item \emph{(Conditional MSUB)} Suppose further that the closed-loop state remains in the compact domain $\mathbb{X}$ under \eqref{eq:ood_est}--\eqref{eq:ctrl_recovery} and the re-encoded physical LTV dynamics $\tilde{e}_{k+1} = A_{\mathrm{cl},k} \tilde{e}_k$ is uniformly exponentially stable (UES), i.e., there exist deterministic constants $\kappa_A \ge 1$ and $\lambda_A \in (0, 1)$ such that
+    \begin{equation}
+      \|\Psi(k, j)\|_2 \le \kappa_A \lambda_A^{k - j}, \quad \forall k \ge j \ge 0.
+      \label{eq:ues_bound}
+    \end{equation}
+    Let $\zeta_k \triangleq d_{x,k} + C\mathcal{B}(z_k)\Delta\xi_k + C\big((A + \mathcal{B}(z_k)K_k)z_k^{\mathrm{ref}} + \mathcal{B}(z_k)k_k\big) - x_{k+1}^{\mathrm{ref}}$ denote the lumped deterministic perturbation, where $\Delta\xi_k \triangleq \xi_k - (K_k z_k + k_k)$ is the active-constraint control deviation. Then $c_\zeta \triangleq \sup_{k \ge 0} \|\zeta_k\|_2 < \infty$, and the physical tracking error satisfies
+    \begin{equation}
+      \mathbb{E}\!\left[\|x_k - x_k^{\mathrm{ref}}\|_2^2\right] \le \alpha_{\mathrm{cl}} \beta_{\mathrm{cl}}^k \mathbb{E}\!\left[\|x_0 - x_0^{\mathrm{ref}}\|_2^2\right] + c_{\mathrm{cl}},
+      \label{eq:msub_bound}
+    \end{equation}
+    for \(k \in \mathbb{N}\),
+    with $\alpha_{\mathrm{cl}} = 2\kappa_A^2$, $\beta_{\mathrm{cl}} = \lambda_A^2 \in (0, 1)$, and the explicit ultimate bound
+    \begin{equation}
+      c_{\mathrm{cl}} = \frac{2\kappa_A^2\big(c_\zeta^2 + \operatorname{Tr}(\Sigma_v)\big)}{(1 - \lambda_A)^2}.
+      \label{eq:c_cl_explicit}
+    \end{equation}
+    In particular, $c_{\mathrm{cl}} \to 0$ as $c_\zeta \to 0$ and $\operatorname{Tr}(\Sigma_v) \to 0$.
+\end{enumerate}
+\end{theorem}
+
+\begin{remark}[Link Between Proposition~1 and Theorem~1]\label{rem:prop_thm_link}
+Unlike lifted-space UES requirements that can be violated by unexcited off-manifold modes, \eqref{eq:ues_bound} applies directly to the $n$-dimensional re-encoded physical transition matrix $A_{\mathrm{cl},k}$ in \eqref{eq:phys_acl}. Proposition~\ref{prop:manifold_dare} guarantees that our manifold-projected terminal weight $\widetilde{P}_f = C^\top P_x C$ renders $A_{\mathrm{cl},k}$ locally Schur stable near the operating point, providing the local foundation for UES along slowly varying references. Furthermore, because \eqref{eq:c_cl_explicit} treats $C\mathcal{B}(z_k)\Delta\xi_k$ as a uniformly bounded perturbation within $c_\zeta$, the resulting bound is tightest when constraints are inactive or only occasionally active.
+\end{remark}
+
+While Theorem~\ref{thm:msub} establishes conditional MSUB along general trajectories assuming stay-in-$\mathbb{X}$ and UES, the following corollary closes the loop locally near a stabilized equilibrium by directly verifying both positive invariance and UES from Proposition~\ref{prop:manifold_dare}.
+
+\begin{corollary}[Local Positive Invariance and Unconditional MSUB]\label{cor:local_invariance}
+Let $x_k^{\mathrm{ref}} \equiv x_\star \in \operatorname{int}(\mathbb{X}_{\mathrm{safe}})$ be an unforced equilibrium ($F(x_\star) = x_\star$) with $0_m \in \operatorname{int}(\mathbb{U})$. Suppose Proposition~\ref{prop:manifold_dare} (with $\|E_A\|_2 + \|E_B\|_2 < \delta_H$) and Theorem~\ref{thm:msub}(1) hold, and let $P_\star \succ 0$ and $\lambda_\star \in (0, 1)$ satisfy $A_{\mathrm{cl},\star}^\top P_\star A_{\mathrm{cl},\star} \preceq \lambda_\star^2 P_\star$ for $A_{\mathrm{cl},\star} \triangleq C(A + \mathcal{B}_\star K_0^{(H)}) J_{\Phi,\star}$. Assume further that $x_\star$ satisfies the strict nominal margin
+\begin{equation}
+  \Gamma_{x, \ell}^\top x_\star + \kappa_\ell \sqrt{\Gamma_{x, \ell}^\top \bar{\Sigma}_{i, \star}^{x} \Gamma_{x, \ell}} < \gamma_{x, \ell}, \quad \forall i = 1,\dots,H,\; \ell = 1,\dots,n_c,
+  \label{eq:strict_eq_margin}
+\end{equation}
+where $\bar{\Sigma}_{i, \star}^{x}$ is propagated by \eqref{eq:warm_rollout} at $(z_\star, \{0_m\})$. Then for any $\tilde{\lambda} \in (\lambda_\star, 1)$, there exist constants $\varrho, \delta_u, \delta_r, \delta_d, \delta_v > 0$ defining 
+$$\mathcal{E}_\varrho \triangleq \{x \in \mathbb{R}^n : \|x - x_\star\|_{P_\star} \le \varrho\} \subset \mathbb{X}_{\mathrm{safe}}$$ 
+such that whenever $\|r_\star\|_2 \le \delta_r$ ($r_\star \triangleq A z_\star - z_\star$), $\bar{v} \le \delta_v$, and 
+$$\|F(x) + G(x)u - C\mathcal{M}_{\theta^*}(\Phi(x), u)\|_2 \le \delta_d$$ 
+on $\mathcal{E}_\varrho \times \{u : \|u\|_2 \le \delta_u\}$, every trajectory starting from $x_0 \in \mathcal{E}_\varrho$ with $\bar{u}_{i \mid 0} = 0_m$ and $S_0 = 0_{n \times n}$ satisfies, for all $k \in \mathbb{N}$:
+\begin{enumerate}
+  \item \emph{(Positive Invariance)} $x_k \in \mathcal{E}_\varrho \subset \mathbb{X}_{\mathrm{safe}}$ and all QP constraints remain inactive ($\mathbf{s}_k^* = 0$, $\Delta\xi_k = 0$);
+  \item \emph{(Verified UES and MSUB)} $\|\Psi(k, j)\|_2 \le \kappa_A \tilde{\lambda}^{k-j}$ ($\forall k \ge j \ge 0$) for a constant $\kappa_A \ge 1$, and \eqref{eq:msub_bound} holds unconditionally with $\beta_{\mathrm{cl}} = \tilde{\lambda}^2$.
+\end{enumerate}
+\end{corollary}
+
+See Appendix~\ref{app:proof_thm_msub} and Appendix~\ref{app:proof_cor_invariance} for the proofs of Theorem~\ref{thm:msub} and Corollary~\ref{cor:local_invariance}. The complete control procedure is summarized in Algorithm~\ref{alg:ctrl}.
+
+\section{Simulation}\label{sec:sim}
+
+This section evaluates the proposed probabilistic representation and chance-constrained manifold Koopman MPC across three progressively challenging nonlinear systems. The experiments are organized around three core questions:
+\begin{enumerate}
+  \item[\textbf{Q1}] \emph{(Representation Calibration and Manifold Stabilization)} Does the decoupled two-stage \texttt{JacBlock} architecture accurately calibrate multi-step lifted dispersion at $O(h)$ likelihood cost, and does the manifold-projected terminal weight $\widetilde{P}_f$ eliminate full-dimensional DARE re-encoding instability?
+  \item[\textbf{Q2}] \emph{(Safety--Tracking Trade-Off and Real-Time Scalability)} Under process noise and actuator box limits, how does CC-KMPC balance empirical boundary violation rates, interior tracking accuracy, and single-thread solve time against deterministic, tube-based, ESO-augmented, and one-step safety-filtered Koopman baselines across different input dimensions?
+    \item[\textbf{Q3}] \emph{(Retraining-Free OOD Adaptation and Sensitivity)} When deployment process noise exceeds the training level, can online physical-block variance shifting in \eqref{eq:ood_est} recover safety without retraining, and how sensitive is closed-loop performance to the horizon $H$, risk level $\epsilon_\ell$, and EWMA factor $\alpha_{\mathrm{ewma}}$?
+    \end{enumerate}
+
+\subsection{Setup}\label{subsec:sim_setup}
+
+\subsubsection{Benchmark Systems}
+We evaluate the proposed framework on the following representative benchmarks.
+\begin{itemize}
+  \item \textbf{Duffing Oscillator ($n = 2, m = 1$):} A spring-mass plant with cubic stiffness $k_3 q^3$ that induces strong state-dependent lifting curvature, serving to audit noise amplification (Appendix~\ref{app:noise_amp}) and 2-D covariance calibration.
+  \item \textbf{Inverted Pendulum ($n = 2, m = 1$):} An open-loop unstable plant regulated near the upright equilibrium $x_\star = 0_2$ under polytopic angle/velocity safety bounds and torque saturation, directly testing Proposition~\ref{prop:manifold_dare}, Corollary~\ref{cor:local_invariance}, and multi-step anticipatory braking.
+  \item \textbf{Franka Manipulator ($n = 14, m = 7$):} A 7-DoF manipulator with strongly state-dependent inertia and coupled multi-axis joint limits, evaluating \texttt{Control-Lifted} scalability, offline QP precomputation, real-time execution, and high-dimensional chance constraints.
+\end{itemize}
+
+Note that all plants are discretized via fourth-order Runge--Kutta (RK4) integration and perturbed by zero-mean, symmetrically truncated Gaussian process noise $v_k$ satisfying Assumption~\ref{assump:noise}. Key task specifications are summarized in Table~\ref{tab:sim_specs}. See Appendix~\ref{app:sim_details} for full details.
+
+\begin{table*}[t]
+\centering
+\caption{Benchmark Task Specifications and Nominal Controller Settings}
+\label{tab:sim_specs}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Benchmark & $(n, m)$ & $h$ & $\Delta t$ (s) & Input Box $\mathbb{U}$ & Safe Set $\mathbb{X}_{\mathrm{safe}}$ & Train Noise $\sigma_v^{\mathrm{train}}$ & $(H,\, \epsilon_l)$ \\
+\midrule
+Duffing Oscillator & $(2, 1)$ & \texttt{--} & $0.05$ & $|u| \le u_{\max}$ & \texttt{--} & \texttt{--} & (\texttt{--}, $0.05$) \\
+Inverted Pendulum & $(2, 1)$ & \texttt{--} & $0.02$ & $|u| \le u_{\max}$ & \texttt{--} & \texttt{--} & (\texttt{--}, $0.05$) \\
+Franka Manipulator & $(14, 7)$ & \texttt{--} & $0.02$ & $|u_i| \le u_{i,\max}$ & \texttt{--} & \texttt{--} & (\texttt{--}, $0.05$) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsubsection{Baselines and Evaluation Protocol}
+To ensure a fair, control-oriented evaluation, all compared methods are restricted to Koopman architectures amenable to closed-loop synthesis and share identical noisy training splits, lifting dimensions $h$, and smooth encoder widths. Online convex QPs \eqref{eq:cc_qp} are solved in single-thread CPU mode using warm-started OSQP, and closed-loop statistics are audited over $N_{\mathrm{mc}} = 50$ independent Monte Carlo noise realizations per scenario. See Appendix~\ref{app:sim_details} for full details of settings.
+
+For \textbf{Q1}, we compare \texttt{Det-L2 + JacBlock} against two control-compatible Koopman uncertainty baselines, end-to-end joint NLL training (\texttt{E2E-NLL}) and a deterministic Koopman ensemble (\texttt{DK-Ensemble}), alongside three structural ablations: a homoscedastic empirical residual covariance (\texttt{ConstCov}), an unstructured diagonal covariance head (\texttt{DiagCov}), and a black-box Cholesky head (\texttt{BB-Chol}). Terminal stabilization is audited by contrasting our manifold-projected DARE against a full-dimensional lifted DARE.
+
+For \textbf{Q2} and \textbf{Q3}, we benchmark \texttt{CC-KMPC} (in both modes) against four external Koopman control baselines: (i) deterministic deep Koopman control (\texttt{DKUC}) \cite{shi2022deep}; (ii) robust tube-based Koopman MPC (\texttt{Tube-KMPC}) \cite{zhang2022robust}; (iii) extended state observer-augmented Koopman control (\texttt{ESO-KMPC}) \cite{lyu2025koopman}; and (iv) deterministic manifold KMPC cascaded with a one-step predictive safety filter (\texttt{Det-KMPC + Filter}). To isolate individual design components, we also include two internal ablations: \texttt{Det-KMPC} (our manifold KMPC with zero safety backoff, $\kappa_l = 0$) and \texttt{CC-KMPC (w/o OOD)}. Performance is quantified via multi-step open-loop RMSE, Gaussian NLL, 95\% prediction interval coverage probability (PICP), closed-loop tracking RMSE (overall and interior), empirical safety violation rate (\%), maximum violation magnitude, and per-step single-thread QP solve time (ms).
+
+\section{Conclusion}\label{sec:conc}
+
+This paper presented a probabilistic Koopman representation and uncertainty-aware control framework for nonlinear systems subject to process noise. By formulating lifted transitions through conditional mean and conditional covariance under an input-affine Koopman closure structure, the proposed two-stage decoupled architecture separates predictable trajectory dynamics from noise-induced lifted dispersion while offering both bilinear and control-lifted deployment modes to balance modeling expressiveness against real-time computation. Building on propagated physical state covariances, the resulting surrogate Riccati controller incorporates covariance-induced safety backoff tightening and dispersion-modulated effort weighting under actuator limits, with closed-loop mean-square ultimate boundedness established theoretically and validated across benchmark simulations.
+
+
+\appendices
+
+\section{Noise Amplification and Tangent-Plane Structure under Deterministic Lifting}
+\label{app:noise_amp}
+
+Consider $\Phi$ in \eqref{eq:lift_map} with second- and third-order derivatives of $\phi_j$ uniformly bounded over $j \in \{1,\dots,h-n\}$ and $x \in \mathbb{X}_{\bar{v}}$. Let $\tilde{x}_k \triangleq x_k + v_k \in \mathbb{X}_{\bar{v}}$ for $x_k \in \mathbb{X}$, where $v_k$ satisfies Assumption~\ref{assump:noise} with scale $\sigma_v \triangleq \|\Sigma_v\|_2^{1/2}$. For small-noise asymptotics, we consider a scale-bounded symmetric family satisfying $\|v_k\|_2 \le c_v \sigma_v \le \bar{v}$ a.s. for a fixed $c_v > 0$ (e.g., symmetrically truncated Gaussian), ensuring $\mathbb{E}[\|v_k\|_2^p] = O(\sigma_v^p)$ for all integers $p \ge 2$. We take isotropic noise $\Sigma_v = \sigma_v^2 I_n$ for dimensional scaling, while the covariance factorization holds for general $\Sigma_v$.
+
+\paragraph{Curvature Bias and Dimension-Dependent Variance Amplification}
+Let $\Delta\Phi \triangleq \Phi(\tilde{x}_k) - \Phi(x_k) = [\Delta x^\top,\, \Delta\phi^\top]^\top$ with $\Delta x = v_k$ and $\Delta\phi = \phi(\tilde{x}_k) - \phi(x_k)$. By Taylor's theorem on compact $\mathbb{X}_{\bar{v}}$,
+\begin{equation}
+\Delta\phi_j = \nabla \phi_j(x_k)^\top v_k + \frac{1}{2} v_k^\top \nabla^2 \phi_j(x_k) v_k + R_{3,j}(x_k, v_k),
+\label{eq:app_taylor}
+\end{equation}
+with $|R_{3,j}(x_k, v_k)| \le C_3 \|v_k\|_2^3$ uniformly in $j$ and $x_k \in \mathbb{X}$. Taking conditional expectations gives the curvature bias
+\begin{equation}\label{eq:app_curv_bias}
+\mathbb{E}\!\left[\Delta\phi_j \,\middle|\, x_k\right] = \frac{1}{2} \operatorname{Tr}\!\left(\nabla^2 \phi_j(x_k)\Sigma_v\right) + O(\sigma_v^3).
+\end{equation}
+
+Squaring \eqref{eq:app_taylor} under symmetric $v_k$ (whose cubic cross term vanishes identically) yields $\mathbb{E}[\Delta\phi_j^2 \mid x_k] = \nabla\phi_j(x_k)^\top \Sigma_v \nabla\phi_j(x_k) + O(\sigma_v^4)$ uniformly in $j$. Summing over all $h$ coordinates gives
+\[
+\mathbb{E}\!\left[\|\Delta\Phi\|_2^2 \,\middle|\, x_k\right]
+= \sigma_v^2 \left(n + \|J_\phi(x_k)\|_F^2\right) + O\!\left((h-n)\sigma_v^4\right).
+\]
+
+Hence local lifted dispersion scales with the state-dependent Jacobian energy $\|J_\phi(x_k)\|_F^2$. If $\mathbb{E}[\|\nabla\phi_j(x_k)\|_2^2] \ge c_g > 0$, taking expectations over $x_k$ yields
+\begin{equation}\label{eq:app_dim_scaling}
+\mathbb{E}\!\left[\|\Delta\Phi\|_2^2\right] \ge \left(n + c_g(h-n)\right)\sigma_v^2 + O\!\left((h-n)\sigma_v^4\right).
+\end{equation}
+
+Since the remainder shares the linear factor $(h-n)$, the leading term dominates for small $\sigma_v$ (independent of $h$), so enforcing $\mathbb{E}[\|\Delta\Phi\|_2^2] \le \bar{\sigma}_\Phi^2$ requires $\sigma_v^2 = O(1/h)$.
+
+\paragraph{Tangent-Plane Decorrelation and Block Covariance Structure}
+Defining the off-manifold residual $\eta_\phi \triangleq \Delta\phi - J_\phi(x_k) \Delta x$, with $\eta_{\phi,j} = \frac{1}{2} v_k^\top \nabla^2 \phi_j(x_k) v_k + R_{3,j}(x_k, v_k)$, yields the exact unit-triangular relation
+\begin{equation}
+\Delta\Phi = \begin{bmatrix} \Delta x \\ \Delta\phi \end{bmatrix} = L(x_k) \begin{bmatrix} \Delta x \\ \eta_\phi \end{bmatrix}, \quad L(x_k) \triangleq \begin{bmatrix} I_n & 0 \\ J_\phi(x_k) & I_{h-n} \end{bmatrix}.
+\label{eq:app_tangent_coord}
+\end{equation}
+
+Because zero-mean symmetric noise has vanishing third moments, $\operatorname{Cov}(\Delta x, \eta_\phi \mid x_k) = O(\sigma_v^4)$ entry-wise (eliminating the dominant $O(\sigma_v^2)$ cross-covariance $\operatorname{Cov}(\Delta x, \Delta\phi \mid x_k) = \Sigma_v J_\phi(x_k)^\top + O(\sigma_v^4)$). Taking covariances in \eqref{eq:app_tangent_coord} gives
+\begin{equation}
+\operatorname{Cov}(\Delta\Phi \mid x_k) = L(x_k) \begin{bmatrix} \Sigma_v & O(\sigma_v^4) \\ O(\sigma_v^4) & \Sigma_\eta(x_k) \end{bmatrix} L(x_k)^\top,
+\label{eq:app_tangent_cov}
+\end{equation}
+with $\Sigma_\eta(x_k) \triangleq \operatorname{Cov}(\eta_\phi \mid x_k) = O(\sigma_v^4)$. This motivates the Jacobian-structured covariance head \eqref{eq:cov_head}, which captures the leading $O(\sigma_v^2)$ geometry while avoiding $O(h^3)$ inversion via $\det L(x_k) \equiv 1$.
+
+
+\section{Proofs of Theoretical Results}
+\label{app:proofs}
+
+\subsection{Proof of Proposition~\ref{prop:manifold_dare}}
+\label{app:proof_prop_dare}
+
+\begin{proof}
+At $(z_\star, 0_m)$, the unconstrained $H$-step lifted LQT minimizes $\mathcal{J}_H(\delta z_0, \boldsymbol{\delta\xi}) = \sum_{i=0}^{H-1}(\|C\,\delta z_i\|_Q^2 + \|\delta\xi_i\|_{R_\star}^2) + \|C\,\delta z_H\|_{P_x}^2$ subject to $\delta z_{i+1} = A\,\delta z_i + \mathcal{B}_\star \delta\xi_i$. By \eqref{eq:qp_mats} and \eqref{eq:unc_lqt}, its unique first-step gain is
+\begin{equation}
+  K_0^{(H)} = -\mathbf{E}_0 \left(\mathbf{M}_\xi^\top \mathbf{Q}_H \mathbf{M}_\xi + \mathbf{R}_H\right)^{-1} \mathbf{M}_\xi^\top \mathbf{Q}_H \mathbf{M}_z,
+  \label{eq:app_prop_gain}
+\end{equation}
+with $\mathbf{R}_H \triangleq I_H \otimes R_\star \succ 0$.
+
+\emph{Part 1 ($H = 1$):} Here $\mathbf{M}_z = A$, $\mathbf{M}_\xi = \mathcal{B}_\star$, $\mathbf{Q}_1 = C^\top P_x C$, and $\mathbf{E}_0 = I_m$. Substituting \eqref{eq:manifold_lin} into \eqref{eq:app_prop_gain} yields
+\[
+  K_0^{(1)} J_{\Phi,\star}
+  = -\left(R_\star + B_x^\top P_x B_x\right)^{-1} B_x^\top P_x A_x = K_x,
+\]
+independently of $(E_A, E_B)$. Thus $C(A + \mathcal{B}_\star K_0^{(1)}) J_{\Phi,\star} = A_x + B_x K_x$, which is Schur stable by standard DARE theory.
+
+\emph{Part 2 ($H \ge 1$):} When $E_A = 0$ and $E_B = 0$ in \eqref{eq:tangent_res}, induction on $\delta z_0 = J_{\Phi,\star}\delta x_0$ gives $\delta z_i = J_{\Phi,\star}\delta x_i$ with $\delta x_{i+1} = A_x \delta x_i + B_x \delta\xi_i$. Since $C J_{\Phi,\star} = I_n$, $\mathcal{J}_H(J_{\Phi,\star}\delta x_0, \boldsymbol{\delta\xi})$ coincides identically with the $n$-dimensional physical LQR problem with DARE terminal weight $P_x$, giving $V_H(J_{\Phi,\star}\delta x_0) = \delta x_0^\top P_x \delta x_0$ and $K_0^{(H)} J_{\Phi,\star} = K_x$.
+
+For nonzero $(E_A, E_B)$, repeated substitution of $A J_{\Phi,\star} = J_{\Phi,\star} A_x + E_A$ and $\mathcal{B}_\star = J_{\Phi,\star} B_x + E_B$ gives, for $i \ge 1$ and $q \ge 0$,
+\begin{align*}
+  A^i J_{\Phi,\star} - J_{\Phi,\star} A_x^i &= \sum_{l=0}^{i-1} A^{i-1-l} E_A A_x^l, \\
+  A^q \mathcal{B}_\star - J_{\Phi,\star} A_x^q B_x &= A^q E_B + \sum_{l=0}^{q-1} A^{q-1-l} E_A A_x^l B_x.
+\end{align*}
+
+Hence $\mathbf{M}_z J_{\Phi,\star}$ and $\mathbf{M}_\xi$ deviate from their invariant counterparts by $O(\|E_A\|_2 + \|E_B\|_2)$. Since $\mathbf{M}_\xi^\top \mathbf{Q}_H \mathbf{M}_\xi + \mathbf{R}_H \succeq \lambda_{\min}(R_\star) I_{Hm} \succ 0$, \eqref{eq:app_prop_gain} yields $K_0^{(H)} J_{\Phi,\star} = K_x + O(\|E_A\|_2 + \|E_B\|_2)$. Continuity of the spectral radius and $\rho(A_x + B_x K_x) < 1$ guarantee $\rho(C(A + \mathcal{B}_\star K_0^{(H)}) J_{\Phi,\star}) < 1$ whenever $\|E_A\|_2 + \|E_B\|_2 < \delta_H$ for sufficiently small $\delta_H > 0$.
+\end{proof}
+
+\subsection{Proof of Theorem~\ref{thm:msub}}
+\label{app:proof_thm_msub}
+
+\begin{proof}
+\emph{Part 1 (Feasibility and Uniqueness):} Since $\mathbb{U}$ is nonempty and $\underline{g}_u > 0_m$, the box $[\underline{\boldsymbol{\xi}}_k, \overline{\boldsymbol{\xi}}_k]$ is nonempty. Any $\boldsymbol{\xi}_0 \in [\underline{\boldsymbol{\xi}}_k, \overline{\boldsymbol{\xi}}_k]$ paired with $\mathbf{s}_0 = \max(\mathbf{G}_k \boldsymbol{\xi}_0 - \mathbf{b}_k, 0)$ is feasible for \eqref{eq:cc_qp}. Moreover, $Q, P_x \succeq 0$ and $R \succ 0$ ensure $\mathbf{H}_k \succeq \mathbf{R}_k \succeq \underline{\lambda}_R I_{Hm} \succ 0$ uniformly ($\underline{\lambda}_R = \lambda_{\min}(R)$ in bilinear mode and $\lambda_{\min}(R)/\|\overline{g}_u\|_\infty^2$ in control-lifted mode). With $w_2 > 0$, the joint Hessian $\operatorname{blkdiag}(2\mathbf{H}_k, 2w_2 I_{H n_c}) \succ 0$, guaranteeing a unique global minimizer $(\boldsymbol{\xi}_k^*, \mathbf{s}_k^*)$.
+
+\emph{Part 2 (Conditional MSUB):} Let $\xi_k$ be the effective input for $u_k = \hat{u}_{0 \mid k} \in \mathbb{U}$ in \eqref{eq:ctrl_recovery}, $\xi_k^\circ \triangleq K_k z_k + k_k$, and $d_{x,k} \triangleq F(x_k) + G(x_k)u_k - C(A z_k + \mathcal{B}(z_k)\xi_k)$. Rewriting \eqref{eq:sys_noisy} with $\xi_k = \xi_k^\circ + \Delta\xi_k$, subtracting $x_{k+1}^{\mathrm{ref}}$, and adding/subtracting $C(A + \mathcal{B}(z_k) K_k) z_k^{\mathrm{ref}}$ gives
+\[
+  e_{k+1} = C\!\left(A + \mathcal{B}(z_k) K_k\right)(z_k - z_k^{\mathrm{ref}}) + \zeta_k + v_k,
+\]
+with $\zeta_k$ defined as in Theorem~\ref{thm:msub}. By $\Phi \in C^3$ and convexity of $\mathbb{X}$ (Assumption~\ref{assump:compact}), $z_k - z_k^{\mathrm{ref}} = \bar{J}_{\Phi,k} e_k$, yielding
+\begin{equation}
+  e_{k+1} = A_{\mathrm{cl}, k}\,e_k + \zeta_k + v_k.
+  \label{eq:app_err_dyn}
+\end{equation}
+
+Because $x_k, x_{k+i}^{\mathrm{ref}} \in \mathbb{X}$ and $\bar{u}_{i \mid k}, u_k \in \mathbb{U}$ lie in compact sets and $(F, G, \operatorname{enc}_{\psi^*}, \mathcal{M}_{\theta^*})$ are continuous, the sequences $z_k, z_{k+i}^{\mathrm{ref}}, \mathbf{M}_{\xi,k}, \xi_k$, and $d_{x,k}$ are uniformly bounded. Together with $\|\mathbf{H}_k^{-1}\|_2 \le \underline{\lambda}_R^{-1}$, \eqref{eq:unc_lqt} ensures uniform boundedness of $K_k, k_k, \Delta\xi_k$, and hence $c_\zeta \triangleq \sup_{k \ge 0} \|\zeta_k\|_2 < \infty$.
+
+Recall $\mathcal{F}_k = \sigma(x_0, \dots, x_k)$. By causal warm-starting, $\zeta_k$ is $\mathcal{F}_k$-measurable, whereas $v_k$ is zero-mean and independent of $\mathcal{F}_k$ with $\mathbb{E}[\|v_k\|_2^2 \mid \mathcal{F}_k] = \operatorname{Tr}(\Sigma_v)$ (Assumption~\ref{assump:noise}); thus
+\begin{equation}
+  \mathbb{E}\!\left[\|\zeta_k + v_k\|_2^2 \,\middle|\, \mathcal{F}_k\right]
+  = \|\zeta_k\|_2^2 + \operatorname{Tr}(\Sigma_v)
+  \le c_\zeta^2 + \operatorname{Tr}(\Sigma_v) \triangleq \bar{c}.
+  \label{eq:app_pert_moment}
+\end{equation}
+
+Iterating \eqref{eq:app_err_dyn} via \eqref{eq:ltv_stm} gives 
+$$e_k = \Psi(k,0)e_0 + \sum_{j=0}^{k-1}\Psi(k,j+1)(\zeta_j + v_j).$$ 
+
+Applying \eqref{eq:ues_bound}, $(a+b)^2 \le 2a^2 + 2b^2$, and Cauchy--Schwarz with weights $\lambda_A^{(k-1-j)/2}$ yields
+\[
+  \|e_k\|_2^2 \le 2\kappa_A^2 \lambda_A^{2k}\|e_0\|_2^2 + \frac{2\kappa_A^2}{1 - \lambda_A}\sum_{j=0}^{k-1}\lambda_A^{k-1-j}\|\zeta_j + v_j\|_2^2.
+\]
+Taking expectations, applying the tower property with \eqref{eq:app_pert_moment}, and bounding the geometric series by $(1 - \lambda_A)^{-1}$ establishes \eqref{eq:msub_bound}--\eqref{eq:c_cl_explicit}, which completes the proof.
+\end{proof}
+
+\subsection{Proof of Corollary~\ref{cor:local_invariance}}
+\label{app:proof_cor_invariance}
+
+\begin{proof}
+Let $\|e\|_{P_\star} \triangleq \|P_\star^{1/2} e\|_2$, so $\|P_\star^{1/2} A_{\mathrm{cl},\star} P_\star^{-1/2}\|_2 \le \lambda_\star < 1$. Choose $\varrho_0, \delta_u > 0$ such that $\mathcal{E}_{\varrho_0} \subset \operatorname{int}(\mathbb{X}_{\mathrm{safe}})$ and $\mathbb{B}_{\delta_u} \triangleq \{u \in \mathbb{R}^m : \|u\|_2 \le \delta_u\} \subset \operatorname{int}(\mathbb{U})$.
+
+At $(x_k, \{\bar{u}_{i \mid k}\}, r_\star) = (x_\star, \{0_m\}, 0_h)$, we have $A_{\mathrm{cl},k} = A_{\mathrm{cl},\star}$ identically. By continuity of the learned modules on compact sets, uniform boundedness $\|\mathbf{H}_k^{-1}\|_2 \le \underline{\lambda}_R^{-1}$, and \eqref{eq:strict_eq_margin}, for any $\tilde{\lambda} \in (\lambda_\star, 1)$ we can shrink $\varrho_0, \delta_u > 0$ and select $\delta_r, m_0, \delta_\Sigma > 0$ such that whenever $x_k \in \mathcal{E}_{\varrho_0}$, $\bar{u}_{i \mid k} \in \mathbb{B}_{\delta_u}$ ($\forall i$), and $\|r_\star\|_2 \le \delta_r$:
+\begin{align}
+  \|P_\star^{1/2} A_{\mathrm{cl},k} P_\star^{-1/2}\|_2 &\le \tilde{\lambda} < 1, \label{eq:app_cor_contract} \\
+  \tilde{\gamma}_{i \mid k, \ell} - \Gamma_{x, \ell}^\top x_\star &\ge m_0, \quad \forall i, \ell, \label{eq:app_cor_margin}
+\end{align}
+where \eqref{eq:app_cor_margin} holds whenever $0 \preceq \Delta\widehat{\Sigma}_{v,k} \preceq \delta_\Sigma I_n$.
+
+For the unconstrained QP minimizer $\boldsymbol{\xi}_k^\circ \triangleq -\mathbf{H}_k^{-1} \mathbf{f}_k = -\mathbf{H}_k^{-1} \mathbf{M}_{\xi,k}^\top \mathbf{Q}_H(\mathbf{M}_z(z_k - z_\star) + (\mathbf{M}_z z_\star - \mathbf{1}_H \otimes z_\star))$, where the $i$-th block of $\mathbf{M}_z z_\star - \mathbf{1}_H \otimes z_\star$ is $\sum_{l=0}^{i-1} A^l r_\star$, Lipschitz continuity of $\Phi$ on $\mathcal{E}_{\varrho_0} \times \mathbb{B}_{\delta_u}^H$ yields constants $c_u, c_\mu, c_1 > 0$ such that
+\begin{align*}
+  \max_{0 \le i < H} \|\hat{u}_{i \mid k}^\circ\|_2 \le c_u(\|e_k\|_{P_\star} + \|r_\star\|_2), \\
+  \max_{1 \le i \le H} \|\mu_{i \mid k}^{\circ, x} - x_\star\|_2 \le c_\mu(\|e_k\|_{P_\star} + \|r_\star\|_2), \\
+  \|C((A + \mathcal{B}(z_k) K_k) z_\star + \mathcal{B}(z_k) k_k) - x_\star\|_2 &\le c_1 \|r_\star\|_2,
+\end{align*}
+with unprojected physical recovery $\hat{u}_{i \mid k}^\circ$ from $\xi_{i \mid k}^\circ$ via \eqref{eq:ctrl_recovery} and $\mu_{i \mid k}^{\circ, x} = C(\mathbf{M}_z z_k + \mathbf{M}_{\xi,k}\boldsymbol{\xi}_k^\circ)_i$. Select $\varrho \in (0, \varrho_0]$ and $\delta_r, \delta_d, \delta_v > 0$ satisfying $c_u(\varrho + \delta_r) \le \delta_u$, $(\max_\ell \|\Gamma_{x,\ell}\|_2) c_\mu(\varrho + \delta_r) < m_0$, $(\delta_d + \delta_v)^2 \le \delta_\Sigma$, and
+\begin{equation}
+  \lambda_{\max}^{1/2}(P_\star)\left(\delta_d + c_1 \delta_r + \delta_v\right) \le (1 - \tilde{\lambda})\,\varrho.
+  \label{eq:app_cor_inv}
+\end{equation}
+
+We prove by induction that $x_k \in \mathcal{E}_\varrho$ and $\bar{u}_{i \mid k} \in \mathbb{B}_{\delta_u}$ ($\forall i$) hold a.s., which holds at $k = 0$ by hypothesis (with $S_0 = 0$). Assuming the claim for $t \le k$, we have $\|r_{x,t}\|_2 = \|d_{x,t-1} + v_{t-1}\|_2 \le \delta_d + \delta_v$ ($1 \le t \le k$). Since $\Sigma_{x,\omega,t-1} \succeq 0$, the EWMA recursion \eqref{eq:ood_est} preserves $S_t \preceq (\delta_d + \delta_v)^2 I_n$, giving $0 \preceq \Delta\widehat{\Sigma}_{v,k} \preceq (\delta_d + \delta_v)^2 I_n \preceq \delta_\Sigma I_n$ and hence \eqref{eq:app_cor_margin}. By parameter choice, $\hat{u}_{i \mid k}^\circ \in \mathbb{B}_{\delta_u} \subset \operatorname{int}(\mathbb{U})$ and $\Gamma_{x,\ell}^\top \mu_{i \mid k}^{\circ, x} \le \Gamma_{x,\ell}^\top x_\star + \|\Gamma_{x,\ell}\|_2 c_\mu(\varrho + \delta_r) < \tilde{\gamma}_{i \mid k, \ell}$, so $(\boldsymbol{\xi}_k^\circ, 0)$ is strictly feasible for \eqref{eq:cc_qp}. Thus $(\boldsymbol{\xi}_k^*, \mathbf{s}_k^*) = (\boldsymbol{\xi}_k^\circ, 0)$, $\Delta\xi_k = 0$, and $\bar{u}_{i \mid k+1} \in \mathbb{B}_{\delta_u}$. Substituting $\Delta\xi_k = 0$ into \eqref{eq:app_err_dyn} and applying \eqref{eq:app_cor_contract} and \eqref{eq:app_cor_inv} yields
+\[
+  \|e_{k+1}\|_{P_\star} \le \tilde{\lambda}\varrho + \lambda_{\max}^{1/2}(P_\star)(\delta_d + c_1 \delta_r + \delta_v) \le \varrho,
+\]
+proving $x_{k+1} \in \mathcal{E}_\varrho$ and completing Part~1.
+
+For Part~2, submultiplicativity of \eqref{eq:app_cor_contract} yields $$\|P_\star^{1/2} \Psi(k, j) P_\star^{-1/2}\|_2 \le \tilde{\lambda}^{k-j},$$ so $\|\Psi(k, j)\|_2 \le \kappa_A \tilde{\lambda}^{k-j}$ with $\kappa_A = \sqrt{\lambda_{\max}(P_\star)/\lambda_{\min}(P_\star)}$. Both hypotheses of Theorem~\ref{thm:msub}(2) are therefore verified, establishing \eqref{eq:msub_bound} unconditionally.
+\end{proof}
+
+
+\section{Simulation Models and Implementation Details}
+\label{app:sim_details}
+
+\subsection{Benchmark Dynamics and Data Generation}
+\begin{itemize}
+  \item \textbf{Duffing Oscillator:} $\ddot{q} + c\dot{q} + k_1 q + k_3 q^3 = u$, with state $x = [q, \dot{q}]^\top$, parameters $(c, k_1, k_3) = (\texttt{--}, \texttt{--}, \texttt{--})$, and input bound $u_{\max} = \texttt{--}$.
+  \item \textbf{Inverted Pendulum:} $\ddot{\theta} = \frac{g}{l}\sin\theta - b\dot{\theta} + \frac{1}{m_p l^2}u$, with state $x = [\theta, \dot{\theta}]^\top$, parameters $(g, l, m_p, b) = (9.81, \texttt{--}, \texttt{--}, \texttt{--})$, and torque limit $u_{\max} = \texttt{--}$.
+  \item \textbf{Franka Manipulator:} $M(q)\ddot{q} + C_{\mathrm{cor}}(q, \dot{q})\dot{q} + g_{\mathrm{grav}}(q) = u$, with state $x = [q^\top, \dot{q}^\top]^\top \in \mathbb{R}^{14}$ and joint torque $u \in \mathbb{R}^7$ simulated via \texttt{[Simulator/Model, e.g., PyBullet/MuJoCo]} with standard Panda inertial parameters and torque limits $u_{\max} = \texttt{--}$.
+\end{itemize}
+
+Note that each continuous-time benchmark is integrated over sampling period $\Delta t$ via RK4 and corrupted at every discrete step by i.i.d. symmetrically truncated Gaussian process noise $v_k$ ($\|v_k\|_2 \le c_v \sigma_v$). For each plant, datasets $\mathcal{D}$ consist of $N_{\mathrm{traj}}$ noisy trajectories of horizon $T$ collected under exploratory excitation inputs in $\mathbb{U}$ at noise covariance $\Sigma_v^{\mathrm{train}}$.
+
+\subsection{Architectures, Optimization, and Controller Settings}
+The smooth encoder $\operatorname{enc}_\psi$ uses $C^\infty$ \texttt{Tanh}/\texttt{SiLU} activations. Both Stage~I and Stage~II are trained with the Adam optimizer. Table~\ref{tab:sim_hyperparams} lists all model, training, and controller hyperparameters. Online QPs \eqref{eq:cc_qp} are executed in single-thread CPU mode on an \texttt{[CPU Model, e.g., Intel Core Ultra 9 285K]} using OSQP.
+
+\begin{table*}[t]
+\centering
+\caption{Model Architectures, Two-Stage Optimization, and CC-KMPC Hyperparameters}
+\label{tab:sim_hyperparams}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Category & Parameter & Duffing Oscillator & Inverted Pendulum & Franka Manipulator \\
+\midrule
+\multirow{2}{*}{Dataset} & Trajectories $\times$ length ($N_{\mathrm{traj}} \times T$) & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Noise truncation radius $c_v$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+\midrule
+\multirow{4}{*}{Architecture} & Encoder $\operatorname{enc}_\psi$ hidden layers & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Covariance head $\operatorname{MLP}_\omega$ hidden layers & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Control gate $\operatorname{MLP}_u$ layers, $[\underline{g}_u, \overline{g}_u]$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Variance floors $(\underline{\sigma}_x^2, \underline{\sigma}_\phi^2)$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+\midrule
+\multirow{4}{*}{Training} & Mini-batch size $N_{\mathrm{b}}$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Epochs $(E_1, E_2)$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Adam learning rates $(\eta_1, \eta_2)$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Operator regularization $\lambda_{\mathrm{L2}}$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+\midrule
+\multirow{4}{*}{Controller} & Stage / input weights $(Q, R)$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & Slack penalties $(w_1, w_2)$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & EWMA factor $\alpha_{\mathrm{ewma}}$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+ & OOD eigenvalue cap $\bar{\sigma}_\Delta^2$ & \texttt{--} & \texttt{--} & \texttt{--} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Baseline Configurations}
+\paragraph{Representation and Stabilization Baselines (\textbf{Q1})}
+All representation baselines share identical encoder capacity, predictor structure, and dataset splits:
+\begin{itemize}
+    \item \texttt{E2E-NLL}: Jointly optimizes $(\psi, \theta, \omega)$ in a single stage by minimizing $\mathcal{L}_{\mathrm{cov}}(\psi, \theta, \omega) + \lambda_{\mathrm{L2}}\mathcal{L}_{\mathrm{op}}(\theta)$ using \texttt{JacBlock}, isolating the benefit of two-stage decoupling.
+  \item \texttt{DK-Ensemble}: Trains $M_{\mathrm{ens}} = 5$ independent Stage~I models from distinct random seeds and computes multi-step predictive means and covariances from statistics.
+  \item \texttt{ConstCov}, \texttt{DiagCov}, and \texttt{BB-Chol}: Freeze the identical Stage~I parameters $(\psi^*, \theta^*)$ and respectively fit a constant empirical residual covariance, a diagonal covariance head ($L_k = I_h$), and a dense lower-triangular Cholesky factor predicted directly by $\operatorname{MLP}_\omega(z_k, u_k)$.
+  \item \texttt{Full-Dim Lifted DARE}: Replaces the manifold-projected terminal weight $\widetilde{P}_f = C^\top P_x C$ with the solution of the standard DARE for $(A, \mathcal{B}_\star, \widetilde{Q}, R_\star)$.
+\end{itemize}
+
+\paragraph{Control Baselines and Ablations (\textbf{Q2}--\textbf{Q3})}
+All controllers share identical stage/input weights $(Q, R)$, prediction horizon $H$, safe set $\mathbb{X}_{\mathrm{safe}}$, and input limits $\mathbb{U}$:
+\begin{itemize}
+  \item \texttt{DKUC} \cite{shi2022deep}: Deterministic deep Koopman predictor paired with finite-horizon linear-quadratic MPC under hard input limits and untightened state bounds.
+  \item \texttt{Tube-KMPC} \cite{zhang2022robust}: Robust tube-based Koopman MPC enforcing a fixed offline-calibrated tube tightening margin (tube radius / ancillary gain scale \texttt{--}) along the horizon.
+  \item \texttt{ESO-KMPC} \cite{lyu2025koopman}:  \texttt{DKUC} augmented with a discrete-time extended state observer estimating lumped physical disturbances (observer/compensation gains \texttt{--}).
+  \item \texttt{Det-KMPC + Filter}: Cascades \texttt{Det-KMPC} with a one-step predictive safety QP enforcing $\Gamma_{x,l}^\top \mu_{1 \mid k}^x \le \tilde{\gamma}_{1 \mid k, l}$ subject to $u_k \in \mathbb{U}$.
+  \item \texttt{Det-KMPC} and \texttt{CC-KMPC (w/o OOD)}: Ablations of our framework obtained respectively by setting $\kappa_l = 0$ and by fixing $\Delta\widehat{\Sigma}_{v,k} \equiv 0_{n \times n}$ during OOD noise tests.
+\end{itemize}
+
+\balance
+\bibliographystyle{unsrt}
+\bibliography{refenrence}
+
+\end{document}

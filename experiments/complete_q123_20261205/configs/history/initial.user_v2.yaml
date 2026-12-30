@@ -1,0 +1,419 @@
+schema_version: 2
+status: phase1_phase2_user_revised_initial_parameters
+source_snapshot: inputs/source.tex
+source_policy: Equations follow source.tex. Values left blank in the manuscript are
+  explicit initial design choices.
+runtime:
+  python: /home/xyrrrrrrrr/.conda/envs/DL/bin/python
+  device: cpu
+  omp_num_threads: 1
+  mkl_num_threads: 1
+  openblas_num_threads: 1
+  torch_num_threads: 1
+  timing_excludes:
+  - plant_integration
+  - reference_generation
+  - offline_initialization
+  timing_includes:
+  - encoding
+  - ood_estimation
+  - rollout_and_tightening
+  - qp_update_and_solve
+  - input_recovery
+  training_num_threads: 4
+  training_workers: 2
+  benchmark_num_threads: 1
+  storage:
+    arrays: compressed_npz
+    checkpoint_policy: best_validation_only
+    save_optimizer_state: false
+    save_per_epoch_checkpoints: false
+physics:
+  integrator: rk4
+  rk4_substeps: 4
+  noise:
+    family: isotropic_radially_truncated_gaussian
+    sigma_convention: actual_post_truncation_standard_deviation
+    raw_radius_in_sqrt_n_units: 3.0
+    recenter_or_clip_samples: false
+    state_clipping: false
+training:
+  activation: tanh
+  encoder_hidden:
+  - 64
+  - 64
+  covariance_hidden:
+  - 64
+  - 64
+  gate_hidden:
+  - 64
+  - 64
+  gate_bounds:
+  - 0.5
+  - 2.0
+  predictor_bias: false
+  stage1_objective: loss_dyn_plus_lambda_op
+  operator_regularization_includes:
+  - A
+  - B0
+  - Btilde_or_B
+  operator_regularization_excludes:
+  - encoder
+  - control_gate
+  lambda_l2: 1.0e-05
+  optimizer: adam
+  learning_rates:
+  - 0.001
+  - 0.001
+  batch_size: 512
+  epochs:
+  - 200
+  - 100
+  variance_floors:
+  - 1.0e-08
+  - 1.0e-10
+  stage2_freeze_stage1: true
+  model_seeds:
+  - 11
+  - 23
+  - 37
+  - 53
+  - 71
+  checkpoint_selection: minimum_validation_objective_all_seeds_reported
+  split_unit: whole_trajectory
+  split_seeds:
+    train: 2026120501
+    validation: 2026120502
+    test: 2026120503
+  e2e_diagnostics:
+  - physical_multistep_rmse
+  - latent_norm_mean
+  - latent_norm_p95
+  - latent_variance
+  - nll
+  - gradient_norm
+controller:
+  solver: osqp
+  warm_start: true
+  reuse_solver: true
+  horizon: 5
+  risk_per_face: 0.05
+  quantile: gaussian
+  slack_w1: 10000.0
+  slack_w2: 100000.0
+  alpha_ewma: 0.02
+  eps_abs: 1.0e-08
+  eps_rel: 1.0e-08
+  max_iter: 20000
+  terminal: manifold_projected_physical_dare
+  covariance_feedback: B_Kx_C
+  recovery: divide_by_frozen_gate_then_project_to_input_box
+evaluation:
+  prototype_mc_seeds:
+  - 1001
+  - 1002
+  - 1003
+  - 1004
+  - 1005
+  - 1006
+  - 1007
+  - 1008
+  - 1009
+  - 1010
+  final_mc_seed_start: 2001
+  final_mc_count: 50
+  shared_noise_realizations: true
+  noise_multipliers:
+  - 1.0
+  - 1.5
+  - 2.0
+  - 3.0
+  horizons:
+  - 1
+  - 3
+  - 5
+  - 10
+  - 15
+  risks:
+  - 0.01
+  - 0.025
+  - 0.05
+  - 0.1
+  ewma_factors:
+  - 0.005
+  - 0.02
+  - 0.05
+  - 0.1
+  quantiles:
+  - gaussian
+  - cantelli
+  interior_metric: RMSE at reference steps at least 10 percent inside every safe-set
+    face
+  violation_metric: any physical safe-set face exceeded per simulated step
+  divergence_policy: record termination and failed-episode fraction, never silently
+    discard
+  model_selection_uses_test_noise: false
+systems:
+  duffing:
+    n: 2
+    m: 1
+    dt: 0.05
+    lifted_dimension: 22
+    dimension_audit:
+    - 10
+    - 22
+    - 42
+    - 82
+    constants:
+      c: 0.2
+      k1: 1.0
+      k3: 4.0
+    input_limits:
+    - 2.0
+    domain_low:
+    - -2.0
+    - -3.0
+    domain_high:
+    - 2.0
+    - 3.0
+    safe_low:
+    - -1.0
+    - -1.5
+    safe_high:
+    - 1.0
+    - 1.5
+    train_sigma: 0.01
+    ood_eigenvalue_cap: 0.0025
+    q_diagonal:
+    - 10.0
+    - 1.0
+    r_diagonal:
+    - 0.1
+    trajectories:
+      train: 200
+      validation: 50
+      test: 50
+    trajectory_steps: 200
+    evaluation_steps: 400
+    phase2_k3_candidates:
+    - 3.0
+    - 4.0
+    - 5.0
+  pendulum:
+    n: 2
+    m: 1
+    dt: 0.02
+    lifted_dimension: 22
+    constants:
+      g: 9.81
+      l: 1.0
+      mass: 1.0
+      b: 0.1
+    input_limits:
+    - 5.5
+    equilibrium:
+    - 0.0
+    - 0.0
+    domain_low:
+    - -1.2
+    - -4.0
+    domain_high:
+    - 1.2
+    - 4.0
+    safe_low:
+    - -0.35
+    - -1.2
+    safe_high:
+    - 0.35
+    - 1.2
+    train_sigma: 0.01
+    ood_eigenvalue_cap: 0.0025
+    q_diagonal:
+    - 50.0
+    - 1.0
+    r_diagonal:
+    - 0.1
+    reference_angle_amplitude: 0.345
+    reference_frequency_hz: 0.25
+    trajectories:
+      train: 300
+      validation: 60
+      test: 60
+    trajectory_steps: 250
+    evaluation_steps: 500
+    horizon: 10
+    phase2_task_candidates:
+      sigma:
+      - 0.008
+      - 0.01
+      - 0.015
+      reference_amplitude:
+      - 0.34
+      - 0.345
+      - 0.35
+      torque_limit:
+      - 5.0
+      - 5.5
+      - 6.0
+      horizon:
+      - 8
+      - 10
+      validation_seed_start: 3001
+      validation_seed_count: 10
+      near_boundary_violation_target:
+      - 0.15
+      - 0.35
+      near_boundary_definition: abs(reference_angle) >= 0.90 * safe_angle_limit
+      selection_policy: validation-only, report every candidate; lock before Phase
+        3
+  franka:
+    n: 14
+    m: 7
+    dt: 0.02
+    lifted_dimension: 46
+    backend: pybullet_inverse_dynamics_with_explicit_rk4
+    urdf: franka_panda/panda.urdf
+    input_semantics: gravity_compensated_joint_torque
+    input_limits:
+    - 87.0
+    - 87.0
+    - 87.0
+    - 87.0
+    - 12.0
+    - 12.0
+    - 12.0
+    gravity:
+    - 0.0
+    - 0.0
+    - -9.81
+    home_q:
+    - 0.0
+    - -0.78
+    - 0.0
+    - -2.35
+    - 0.0
+    - 1.57
+    - 0.78
+    reference_tasks:
+    - eight
+    - star
+    safe_angle_halfwidth:
+    - 0.45
+    - 0.4
+    - 0.45
+    - 0.45
+    - 0.4
+    - 0.45
+    - 0.4
+    safe_velocity_limits:
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.2
+    - 1.2
+    - 1.2
+    safe_set_policy: fixed home-centered polytope intersected with URDF limits; verify
+      near-activation using validation trajectories
+    train_sigma: 0.002
+    ood_eigenvalue_cap: 0.0001
+    q_diagonal:
+    - 50.0
+    - 50.0
+    - 50.0
+    - 50.0
+    - 30.0
+    - 30.0
+    - 30.0
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    - 1.0
+    r_diagonal:
+    - 0.01
+    - 0.01
+    - 0.01
+    - 0.01
+    - 0.02
+    - 0.02
+    - 0.02
+    trajectories:
+      train: 400
+      validation: 80
+      test: 80
+    trajectory_steps: 250
+    evaluation_steps: 1000
+    dynamics: M(q) qdd + C(q,qd) qd = u; gravity is exactly compensated
+    torque_scale:
+    - 87.0
+    - 87.0
+    - 87.0
+    - 87.0
+    - 12.0
+    - 12.0
+    - 12.0
+    scaled_input: u_normalized = physical_gravity_compensated_torque / torque_scale
+    cost_scaling: R_normalized = diag(torque_scale) R_physical diag(torque_scale)
+    data_collection:
+      policy: smooth diversified Eight/Star and boundary tracking plus multisine and
+        random torque exploration
+      open_loop_large_random_torque: false
+      tracking_feedback: computed-torque PD with multisine residual exploration
+      excitation_fraction: 0.05
+      trajectory_amplitude_factors:
+      - 0.6
+      - 0.8
+      - 1.0
+      - 1.1
+      frequency_factors:
+      - 0.5
+      - 0.8
+      - 1.0
+      record_physical_and_normalized_torque: true
+prototype:
+  trajectories:
+    train: 80
+    validation: 20
+    test: 20
+  trajectory_steps: 200
+  epochs:
+  - 80
+  - 60
+  evaluation_steps: 400
+  use_for_paper_numbers: false
+  training_seeds:
+  - 11
+  - 23
+  - 37
+  phase3_requires_user_review: true
+baseline_tuning:
+  split: validation
+  common_budget_per_method: 12
+  tube_radius_multipliers:
+  - 1.0
+  - 1.5
+  - 2.0
+  - 3.0
+  eso_bandwidths_hz:
+  - 2.0
+  - 5.0
+  - 10.0
+  ensemble_members: 5
+  external_methods:
+  - DKUC
+  - Tube-KMPC
+  - ESO-KMPC
+  - Det-KMPC+Filter
+  representation_methods:
+  - Det-L2+JacBlock
+  - E2E-NLL
+  - DK-Ensemble
+  - ConstCov
+  - DiagCov
+  - BB-Chol
+  control_ablations:
+  - Det-KMPC
+  - CC-KMPC-without-OOD
